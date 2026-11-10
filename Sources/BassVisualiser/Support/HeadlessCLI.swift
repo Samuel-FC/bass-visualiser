@@ -15,6 +15,25 @@ enum HeadlessCLI {
 
     static func flag(_ name: String) -> Bool { CommandLine.arguments.contains(name) }
 
+    /// Plausibility diagnostics for files without ground truth: register, note lengths, fragmentation.
+    static func printStats(_ notes: [Note]) {
+        guard !notes.isEmpty else { return }
+        let durations = notes.map(\.duration).sorted()
+        let short = notes.filter { $0.duration < 0.1 }.count
+        let high = notes.filter { $0.midi > 48 }.count
+        let percent = { (n: Int) in String(format: "%.0f%%", 100 * Double(n) / Double(notes.count)) }
+        print(String(format: "median length: %.0f ms · under 100 ms: %@ · above C3: %@",
+                     durations[durations.count / 2] * 1000, percent(short), percent(high)))
+        var histogram: [Int: Int] = [:]
+        for note in notes { histogram[note.midi, default: 0] += 1 }
+        let peak = histogram.values.max() ?? 1
+        for midi in histogram.keys.sorted(by: >) {
+            let count = histogram[midi] ?? 0
+            let bar = String(repeating: "█", count: max(1, count * 40 / peak))
+            print("  \(Pitch.name(midi: midi, ascii: true).padding(toLength: 4, withPad: " ", startingAt: 0)) \(String(count).padding(toLength: 4, withPad: " ", startingAt: 0)) \(bar)")
+        }
+    }
+
     static func runIfRequested() {
         guard let path = value("--analyze") else { return }
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
@@ -36,12 +55,16 @@ enum HeadlessCLI {
             }
             print("notes:     \(result.notes.count) in \(document.measures.count) bars")
 
+            if flag("--stats") {
+                printStats(result.notes)
+            }
+
             if let csv = value("--notes-csv") {
-                var lines = ["start,end,midi,name,string,fret,confidence"]
+                var lines = ["start,end,midi,name,string,fret,confidence,velocity"]
                 for note in result.notes {
                     let string = note.position.map { String($0.string) } ?? ""
                     let fret = note.position.map { String($0.fret) } ?? ""
-                    lines.append(String(format: "%.4f,%.4f,%d,%@,%@,%@,%.2f", note.start, note.end, note.midi, Pitch.name(midi: note.midi, ascii: true), string, fret, note.confidence))
+                    lines.append(String(format: "%.4f,%.4f,%d,%@,%@,%@,%.2f,%.2f", note.start, note.end, note.midi, Pitch.name(midi: note.midi, ascii: true), string, fret, note.confidence, note.velocity))
                 }
                 try lines.joined(separator: "\n").appending("\n").write(toFile: csv, atomically: true, encoding: .utf8)
                 print("csv:       \(csv)")

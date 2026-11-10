@@ -29,10 +29,14 @@ enum Synth {
     }
 
     /// Plucked bass: fast attack, exponential decay, strong 2nd harmonic (like a real bass guitar).
-    static func pluckedBassline(_ notes: [BassNote], sampleRate: Double, tail: Double = 0.5) -> [Float] {
+    static func pluckedBassline(
+        _ notes: [BassNote],
+        sampleRate: Double,
+        tail: Double = 0.5,
+        partials: [Float] = [0.8, 1.0, 0.55, 0.35, 0.22, 0.12, 0.08]
+    ) -> [Float] {
         let total = (notes.map(\.end).max() ?? 0) + tail
         var out = [Float](repeating: 0, count: Int(total * sampleRate))
-        let partials: [Float] = [0.8, 1.0, 0.55, 0.35, 0.22, 0.12, 0.08]
         for note in notes {
             let f0 = Pitch.frequency(midi: note.midi)
             let i0 = Int(note.start * sampleRate)

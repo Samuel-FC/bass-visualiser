@@ -13,20 +13,28 @@ public struct HarmonicSalience: Sendable {
         public var harmonicDecay: Double = 0.8
         public var harmonicCount: Int = 8
         public var iterations: Int = 40
+        /// Adds kick-drum atoms so kick energy (40–70 Hz thumps with a downward pitch sweep) is
+        /// explained as drums instead of as low bass notes.
+        public var drumAtoms: Bool = true
 
-        public init(harmonicDecay: Double = 0.8, harmonicCount: Int = 8, iterations: Int = 40) {
+        public init(harmonicDecay: Double = 0.8, harmonicCount: Int = 8, iterations: Int = 40, drumAtoms: Bool = true) {
             self.harmonicDecay = harmonicDecay
             self.harmonicCount = harmonicCount
             self.iterations = iterations
+            self.drumAtoms = drumAtoms
         }
     }
 
     public let parameters: Parameters
     public let noteMidi: [Int]
-    /// Dictionary, bins × atoms, row-major (`dictionary[bin * atomCount + atom]`). The last atom is flat.
+    /// Dictionary, bins × atoms, row-major (`dictionary[bin * atomCount + atom]`).
+    /// Atoms: one per note, then a flat "noise" atom, then the kick-drum atoms (if enabled).
     public let dictionary: [Float]
     public let binCount: Int
-    public var atomCount: Int { noteMidi.count + 1 }
+    public let atomCount: Int
+
+    /// Final pitches (Hz) of the modelled kick drums.
+    static let kickFrequencies: [Double] = [40, 45, 50, 56, 63, 71]
 
     public init(transform: ConstantQTransform, lowPass: ButterworthLowPass?, parameters: Parameters = .init()) {
         self.parameters = parameters
@@ -35,7 +43,9 @@ public struct HarmonicSalience: Sendable {
         self.noteMidi = notes
         let bins = config.binCount
         self.binCount = bins
-        let atoms = notes.count + 1
+        let kicks = parameters.drumAtoms ? Self.kickProfiles(transform: transform) : []
+        let atoms = notes.count + 1 + kicks.count
+        self.atomCount = atoms
         let topFrequency = transform.frequencies.last ?? 1
 
         var w = [Float](repeating: 0, count: bins * atoms)
@@ -54,6 +64,9 @@ public struct HarmonicSalience: Sendable {
             }
         }
         for bin in 0..<bins { w[bin * atoms + notes.count] = 1 }
+        for (k, profile) in kicks.enumerated() {
+            for bin in 0..<bins { w[bin * atoms + notes.count + 1 + k] = profile[bin] }
+        }
 
         // Unit-norm columns.
         for atom in 0..<atoms {
@@ -64,6 +77,34 @@ public struct HarmonicSalience: Sendable {
             for bin in 0..<bins { w[bin * atoms + atom] /= norm }
         }
         self.dictionary = w
+    }
+
+    /// CQT magnitude profiles of synthetic kick drums (pitch sweep from 2.6·f down to f, ~110 ms
+    /// decay), averaged over the first 250 ms, as seen through this transform.
+    static func kickProfiles(transform: ConstantQTransform) -> [[Float]] {
+        let rate = transform.sampleRate
+        let onset = 0.1
+        let length = Int(0.7 * rate)
+        return kickFrequencies.map { final in
+            var signal = [Float](repeating: 0, count: length)
+            var phase = 0.0
+            for i in Int(onset * rate)..<length {
+                let t = Double(i) / rate - onset
+                let frequency = final + 1.6 * final * exp(-t * 25)
+                phase += 2 * .pi * frequency / rate
+                signal[i] = Float(exp(-t * 9) * sin(phase))
+            }
+            let spectrogram = transform.transform(signal)
+            var profile = [Float](repeating: 0, count: spectrogram.binCount)
+            let first = spectrogram.frameIndex(at: onset)
+            let last = spectrogram.frameIndex(at: onset + 0.25)
+            for frame in first...last {
+                for bin in 0..<spectrogram.binCount {
+                    profile[bin] += spectrogram.value(frame: frame, bin: bin)
+                }
+            }
+            return profile
+        }
     }
 
     /// Note salience (frames × notes) for a CQT magnitude spectrogram.

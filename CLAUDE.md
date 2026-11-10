@@ -20,7 +20,7 @@ NNLS-Chroma workflow.
 Always run Swift through `scripts/swiftw` (the Makefile does). Don't call `swift build` or `swift test` directly. See the toolchain notes below.
 
 ### Headless analysis (no UI)
-`BassVisualiser --analyze=/abs/path/song.wav [--pdf=out.pdf] [--ascii] [--notes-csv=notes.csv] [--cutoff=350] [--sensitivity=0.5] [--letter]`
+`BassVisualiser --analyze=/abs/path/song.wav [--pdf=out.pdf] [--ascii] [--stats] [--notes-csv=notes.csv] [--cutoff=350] [--sensitivity=0.5] [--letter]`
 runs the whole pipeline, prints a summary (tempo, note count, timing) and exits (`Support/HeadlessCLI.swift`).
 Use the release binary (`scripts/swiftw build -c release --show-bin-path`); debug DSP is ~20× slower.
 
@@ -75,7 +75,16 @@ packaging/               Info.plist, entitlements, AppIcon.icns
 - `TempoGrid.bpm` counts beats of `beatUnit` per minute. The finest grid is the 16th note.
 - New DSP or transcription code gets a Swift Testing test driven by a synthetic signal with a known answer (sine, harmonic tone, click track, plucked line).
 - Note edits go through `AppModel.editNotes(_:_:)`, or `beginInteractiveEdit` / `updateNote` / `endInteractiveEdit` for drags. That makes each user action exactly one undo step and re-fingers the unlocked notes. Never mutate `notes` directly from views.
-- Pipeline order: `AudioLoader` → `BassPreprocessor` (Butterworth 8th-order LPF @ cutoff, decimate to ~2.76 kHz) → `ConstantQTransform` (111 bins, ~11.6 ms hop) → `HarmonicSalience` (NNLS) → `OnsetDetector` (bass flux ≤ cutoff + 50 Hz, lag 2; full-band flux for tempo) → `TempoEstimator` → `NoteTracker` (Viterbi) → `FretAssigner` → `TempoGrid.suggested`.
+- Pipeline order: `AudioLoader` → `BassPreprocessor` (Butterworth 8th-order LPF @ cutoff, decimate to ~2.76 kHz) → `ConstantQTransform` (111 bins, ~11.6 ms hop) → `HarmonicSalience` (NNLS over note templates + flat noise atom + kick-drum atoms) → `OnsetDetector` (bass flux ≤ cutoff + 50 Hz, lag 2; full-band flux for tempo) → `TempoEstimator` → `NoteTracker` (Viterbi) → `FretAssigner` → `TempoGrid.suggested`.
+- `NoteTracker` is bass-aware because real mixes put vocals and keys below the 350 Hz cut-off:
+  - A hard `highestNote` ceiling (default G3).
+  - A soft prior above `typicalCeiling` (C3).
+  - The "lowest voice" rule, which applies only against competitors above C3. Inside the register it would promote kicks.
+  - A bass-range-only silence reference.
+  - Salience median smoothing.
+  - `cleanup`, which drops notes with velocity × min(1, dur/250 ms) below a threshold.
+- Accuracy is regression-tested on two synthetic full mixes in `Tests/BassCoreTests/RealisticMix.swift` (kick/snare/hats, a louder vocal-like melody, keys, a known bass line), with the note-level F-measure in `NoteScore`. When tuning, sweep settings across *both* mixes and the clean riff, because a change that helps one can hurt another (e.g. kick atoms + onset snap 0.15 was the best overall trade-off).
+- Real songs have no ground truth. Use `--analyze=… --stats` (register histogram, note-length distribution, share above C3) as the plausibility check. The reference file used so far is "Rachel Purcell – Keep Going" (in the user's Downloads, not in the repo).
 - `PlaybackController` must tolerate no audio output device (CI), so check `hasOutputDevice` before touching the engine graph.
 - Third-party dependencies need explicit approval. The app currently has none.
 - Commit only when asked. Release by pushing a tag `vX.Y.Z`. The workflow builds, tests, packages and publishes the DMG.

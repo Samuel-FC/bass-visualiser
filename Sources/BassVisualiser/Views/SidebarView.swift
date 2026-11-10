@@ -38,6 +38,25 @@ struct SidebarView: View {
                     Slider(value: $model.settings.tracker.sensitivity, in: 0...1)
                         .frame(width: 120)
                 }
+                .help("Higher finds quieter notes")
+                Picker("Highest note", selection: $model.settings.tracker.highestNote) {
+                    ForEach([48, 52, 55, 60, 64], id: \.self) { midi in
+                        Text(Pitch.name(midi: midi)).tag(midi)
+                    }
+                }
+                .help("Notes above this are never transcribed, which keeps vocals and keys out of the tab. Raise it for bass solos or high fills.")
+                LabeledContent("Cleanup") {
+                    Slider(value: $model.settings.tracker.cleanup, in: 0...1)
+                        .frame(width: 120)
+                }
+                .help("Removes short, weak notes such as kick-drum thumps and bleed. 0 keeps everything.")
+                Toggle("Ignore kick drums", isOn: $model.settings.salience.drumAtoms)
+                    .help("Models kick drums separately so they aren't mistaken for low notes")
+                if let analysis = model.analysis, analysis.settings != model.settings {
+                    Label("Settings changed: re-analyse to apply", systemImage: "arrow.clockwise")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 Button(model.isAnalyzing ? "Analysing…" : "Re-analyse") {
                     if model.isTranscriptEdited { confirmReanalyse = true } else { model.analyze() }
                 }

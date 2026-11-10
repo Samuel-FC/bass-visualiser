@@ -18,7 +18,24 @@ public struct NoteTracker: Sendable {
         public var contrast: Double = 2.0
         public var minimumDuration: Double = 0.06
         /// Maximum distance (s) for snapping a note start to an onset.
-        public var onsetSnap: Double = 0.09
+        public var onsetSnap: Double = 0.15
+        /// Highest note the tracker may output (the bass ceiling). Higher pitches are still shown in
+        /// the heatmap but never become notes; this is what keeps vocals and keys out of the tab.
+        public var highestNote: Int = 55
+        /// Pitches above this need increasingly more evidence (soft bass prior).
+        public var typicalCeiling: Int = 48
+        /// Extra cost per semitone above `typicalCeiling`.
+        public var highNotePenalty: Double = 0.25
+        /// "The bass is the lowest voice": a lower salience peak with at least this fraction of the
+        /// frame's strongest note is preferred over louder, higher ones. 0 disables.
+        public var lowestVoiceRatio: Double = 0.35
+        /// Median smoothing of the salience over this many frames (odd).
+        public var smoothingFrames: Int = 5
+        /// 0…1. Removes short, weak notes (typically kick drums and bleed): a note survives when
+        /// velocity × min(1, duration / 250 ms) ≥ 0.05 + 0.3 · cleanup. 0 keeps everything.
+        public var cleanup: Double = 0.5
+
+        var minimumStrength: Double { cleanup <= 0 ? 0 : 0.05 + 0.3 * min(max(cleanup, 0), 1) }
 
         public init() {}
 
@@ -37,18 +54,26 @@ public struct NoteTracker: Sendable {
     ///   - onsets: onset times in seconds (bass onsets).
     public func track(salience: PitchSpectrogram, onsets: [Double]) -> [Note] {
         let frames = salience.frameCount
-        let notes = salience.binCount
+        let p = parameters
+        // Only pitches up to the bass ceiling are candidate states.
+        let allowed = (0..<salience.binCount).filter { Int(salience.binMidi[$0].rounded()) <= p.highestNote }
+        let notes = allowed.count
         guard frames > 1, notes > 0 else { return [] }
         let hop = salience.hopDuration
-        let p = parameters
+        let allowedMidi = allowed.map { Int(salience.binMidi[$0].rounded()) }
 
-        // Normalise by a robust reference: the 98th percentile of per-frame maxima.
+        // Smoothed salience of the allowed notes (frames × notes).
+        let smoothed = Self.smoothedColumns(salience, bins: allowed, length: p.smoothingFrames)
+
+        // Normalise by a robust reference from the bass range only (a loud vocal elsewhere must not
+        // make the bass look quiet): the 98th percentile of per-frame maxima.
         var frameMax = [Float](repeating: 0, count: frames)
         for t in 0..<frames {
-            frameMax[t] = vDSP.maximum(salience.frame(t))
+            frameMax[t] = vDSP.maximum(smoothed[(t * notes)..<((t + 1) * notes)])
         }
         let sortedMax = frameMax.sorted()
         let reference = max(sortedMax[Int(Double(frames - 1) * 0.98)], 1e-9)
+        let prior = allowedMidi.map { exp(-p.highNotePenalty * Double(max(0, $0 - p.typicalCeiling))) }
 
         // Onset frames (±1 frame).
         var isOnset = [Bool](repeating: false, count: frames)
@@ -57,21 +82,40 @@ public struct NoteTracker: Sendable {
             for t in max(0, centre - 1)...min(frames - 1, max(0, centre + 1)) { isOnset[t] = true }
         }
 
-        // Emission costs: −log of a softmax-like distribution over {silence, notes}.
+        // Emission costs: −log of a softmax-like distribution over {silence, notes}, with the bass
+        // prior and the lowest-voice rule applied to the note weights.
         let states = notes + 1 // state 0 = silence
         let gamma = p.contrast
         let silenceWeight = pow(p.threshold, gamma)
         var emission = [Double](repeating: 0, count: frames * states)
+        var weights = [Double](repeating: 0, count: notes)
         for t in 0..<frames {
-            var total = silenceWeight
             let base = t * notes
+            var strongest: Float = 0
             for n in 0..<notes {
-                total += pow(Double(salience.values[base + n] / reference), gamma)
+                let value = smoothed[base + n]
+                strongest = max(strongest, value)
+                weights[n] = pow(Double(value / reference), gamma) * prior[n]
             }
+            // Lowest-voice rule: only when the strongest candidate sits above the bass register
+            // (vocals, keys). Inside the register it would promote kick drums over real bass notes.
+            let strongestIndex = (0..<notes).max { smoothed[base + $0] < smoothed[base + $1] } ?? 0
+            if p.lowestVoiceRatio > 0, strongest / reference >= Float(p.threshold),
+               allowedMidi[strongestIndex] > p.typicalCeiling {
+                let floor = strongest * Float(p.lowestVoiceRatio)
+                for n in 0..<notes where allowedMidi[n] <= p.typicalCeiling {
+                    let value = smoothed[base + n]
+                    let isPeak = (n == 0 || value >= smoothed[base + n - 1]) && (n == notes - 1 || value >= smoothed[base + n + 1])
+                    if value >= floor, isPeak {
+                        weights[n] = max(weights[n], (weights.max() ?? 0) * 1.1)
+                        break
+                    }
+                }
+            }
+            let total = silenceWeight + weights.reduce(0, +)
             emission[t * states] = -log(silenceWeight / total)
             for n in 0..<notes {
-                let w = pow(Double(salience.values[base + n] / reference), gamma)
-                emission[t * states + n + 1] = -log(max(w, 1e-12) / total)
+                emission[t * states + n + 1] = -log(max(weights[n], 1e-12) / total)
             }
         }
 
@@ -145,7 +189,7 @@ public struct NoteTracker: Sendable {
         let sortedOnsets = onsets.sorted()
         var result: [Note] = []
         for segment in segments {
-            let midi = Int(salience.binMidi[segment.state - 1])
+            let midi = allowedMidi[segment.state - 1]
             var start = Double(segment.start) * hop
             let end = Double(segment.end) * hop
             start = snap(start, to: sortedOnsets, within: p.onsetSnap)
@@ -155,10 +199,14 @@ public struct NoteTracker: Sendable {
             for i in 0..<(boundaries.count - 1) {
                 let s = boundaries[i], e = boundaries[i + 1]
                 guard e - s >= p.minimumDuration else { continue }
-                let (confidence, velocity) = strength(of: segment.state - 1, from: s, to: e, in: salience, reference: reference)
+                let (confidence, velocity) = strength(of: allowed[segment.state - 1], from: s, to: e, in: salience, reference: reference)
                 result.append(Note(midi: midi, start: s, end: e, confidence: confidence, velocity: velocity))
             }
         }
+
+        // Drop short, weak notes (kick drums, bleed).
+        let minimumStrength = p.minimumStrength
+        result.removeAll { Double($0.velocity) * min(1, $0.duration / 0.25) < minimumStrength }
 
         // Keep notes monophonic after snapping: trim any overlap with the following note.
         result.sort { $0.start < $1.start }
@@ -175,6 +223,31 @@ public struct NoteTracker: Sendable {
             }
         }
         return cleaned
+    }
+
+    /// Per-note running median over `length` frames, returned frame-major for the given bins.
+    static func smoothedColumns(_ salience: PitchSpectrogram, bins: [Int], length: Int) -> [Float] {
+        let frames = salience.frameCount
+        let notes = bins.count
+        var out = [Float](repeating: 0, count: frames * notes)
+        let radius = max(0, length / 2)
+        var window = [Float]()
+        window.reserveCapacity(2 * radius + 1)
+        for (k, bin) in bins.enumerated() {
+            for t in 0..<frames {
+                if radius == 0 {
+                    out[t * notes + k] = salience.values[t * salience.binCount + bin]
+                    continue
+                }
+                window.removeAll(keepingCapacity: true)
+                for u in max(0, t - radius)...min(frames - 1, t + radius) {
+                    window.append(salience.values[u * salience.binCount + bin])
+                }
+                window.sort()
+                out[t * notes + k] = window[window.count / 2]
+            }
+        }
+        return out
     }
 
     private func snap(_ time: Double, to onsets: [Double], within tolerance: Double) -> Double {

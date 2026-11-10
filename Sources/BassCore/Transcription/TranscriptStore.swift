@@ -14,6 +14,19 @@ public struct SavedTranscript: Codable, Sendable {
         self.settings = settings
         self.savedAt = savedAt
     }
+
+    private enum CodingKeys: String, CodingKey { case version, notes, grid, settings, savedAt }
+
+    /// Notes and grid are required; analysis settings evolve between versions, so a transcript saved
+    /// by an older build still loads (with default settings) instead of being silently dropped.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = (try? container.decode(Int.self, forKey: .version)) ?? 1
+        notes = try container.decode([Note].self, forKey: .notes)
+        grid = try container.decode(TempoGrid.self, forKey: .grid)
+        settings = (try? container.decode(AnalysisSettings.self, forKey: .settings)) ?? AnalysisSettings()
+        savedAt = (try? container.decode(Date.self, forKey: .savedAt)) ?? Date()
+    }
 }
 
 /// Autosaves edited transcriptions as JSON in Application Support, keyed by the audio file's
