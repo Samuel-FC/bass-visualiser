@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# swiftw — `swift` wrapper that papers over Command Line Tools-only quirks.
+#
+# Usage: scripts/swiftw build|test|run … (same arguments as `swift`)
+#
+# With full Xcode selected (e.g. on CI) this is a plain pass-through. With only the
+# Command Line Tools it:
+#   1. Works around stale PackageDescription *.private.swiftinterface files left behind by an
+#      older CLT install (they make every Package.swift fail to link). A cleaned copy of the
+#      manifest libraries is cached in .build/toolchain-fix and passed via SWIFTPM_CUSTOM_LIBS_DIR.
+#      Permanent fix: sudo rm /Library/Developer/CommandLineTools/usr/lib/swift/pm/*/*.swiftmodule/*.private.swiftinterface
+#   2. Adds the framework search paths / rpaths Swift Testing needs (SwiftPM doesn't add them for CLT).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEV_DIR="$(xcode-select -p 2>/dev/null || true)"
+extra=()
+
+if [[ "$DEV_DIR" == *CommandLineTools* ]]; then
+  PM="$DEV_DIR/usr/lib/swift/pm"
+  if compgen -G "$PM/ManifestAPI/PackageDescription.swiftmodule/*.private.swiftinterface" >/dev/null; then
+    FIX="$ROOT/.build/toolchain-fix/pm"
+    if [[ ! -f "$FIX/ManifestAPI/libPackageDescription.dylib" ||
+          "$PM/ManifestAPI/libPackageDescription.dylib" -nt "$FIX/ManifestAPI/libPackageDescription.dylib" ]]; then
+      rm -rf "$FIX"
+      mkdir -p "$FIX"
+      cp -R "$PM/ManifestAPI" "$PM/PluginAPI" "$FIX/"
+      find "$FIX" -name '*.private.swiftinterface' -delete
+    fi
+    export SWIFTPM_CUSTOM_LIBS_DIR="$FIX"
+  fi
+
+  if [[ "${1:-}" == "test" || " $* " == *" --build-tests "* ]]; then
+    FW="$DEV_DIR/Library/Developer/Frameworks"
+    LIB="$DEV_DIR/Library/Developer/usr/lib"
+    extra+=(-Xswiftc -F -Xswiftc "$FW"
+            -Xlinker -F -Xlinker "$FW"
+            -Xlinker -rpath -Xlinker "$FW"
+            -Xlinker -rpath -Xlinker "$LIB")
+  fi
+fi
+
+if [[ $# -eq 0 ]]; then
+  exec swift
+fi
+exec swift "$@" ${extra[@]+"${extra[@]}"}

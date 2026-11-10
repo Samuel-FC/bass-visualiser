@@ -1,0 +1,17 @@
+# SwiftPM / Xcode
+.build/
+.swiftpm/
+*.xcodeproj/
+xcuserdata/
+DerivedData/
+Package.resolved
+
+# Packaging output
+dist/
+packaging/AppIcon.iconset/
+
+# Local test material (keep real audio out of git)
+TestAudio/
+
+# macOS
+.DS_Store

@@ -1,0 +1,279 @@
+import AppKit
+import BassCore
+import Observation
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Central app state. One instance per app (single-window workflow).
+@MainActor
+@Observable
+final class AppModel {
+    // MARK: File
+    private(set) var audioURL: URL?
+    var errorMessage: String?
+
+    // MARK: Playback
+    let playback = PlaybackController()
+
+    // MARK: Analysis
+    enum AnalysisState: Equatable {
+        case idle
+        case running(fraction: Double, stage: String)
+        case failed(String)
+        case done
+    }
+
+    private(set) var analysisState: AnalysisState = .idle
+    private(set) var analysis: AnalysisResult?
+    var settings = AnalysisSettings()
+    @ObservationIgnored private var analysisWork: Task<AnalysisResult, Error>?
+
+    var isAnalyzing: Bool {
+        if case .running = analysisState { return true }
+        return false
+    }
+
+    // MARK: Heatmap display
+    enum HeatmapMode: String, CaseIterable, Identifiable {
+        case spectrum = "Spectrum"
+        case salience = "Notes"
+        var id: String { rawValue }
+    }
+
+    var heatmapMode: HeatmapMode = .spectrum { didSet { rebuildHeatmap() } }
+    /// dB added to the heatmap before colour mapping.
+    var heatmapGain: Double = 0 { didSet { rebuildHeatmap() } }
+    /// Visible dynamic range in dB (smaller = more contrast).
+    var heatmapRange: Double = 32 { didSet { rebuildHeatmap() } }
+    private(set) var heatmapImage: CGImage?
+    /// Seconds per heatmap column.
+    private(set) var heatmapHop: Double = 0.0116
+    var showNotes = true
+
+    // MARK: Musical grid & transcription
+    var grid = TempoGrid() { didSet { if grid != oldValue { transcriptDidChange() } } }
+    var tuning = Tuning.standardBass
+    var notes: [Note] = []
+    var selectedNoteID: Note.ID?
+    @ObservationIgnored private var tapTimes: [Date] = []
+
+    // MARK: Editing state (see AppModel+Editing.swift)
+    var tool: EditTool = .select
+    @ObservationIgnored let undoManager = UndoManager()
+    /// Bumped on every undo-stack change so menu titles/enabled states refresh.
+    var undoRevision = 0
+    @ObservationIgnored var interactiveSnapshot: [Note]?
+    /// True once the user changed notes or the grid (enables autosave).
+    var isTranscriptEdited = false
+    /// Set when edits from a previous session were restored on open.
+    var restoredSavedEdits: Date?
+    @ObservationIgnored let transcriptStore: TranscriptStore
+    @ObservationIgnored var autosaveTask: Task<Void, Never>?
+    @ObservationIgnored var isApplyingAnalysis = false
+    var lastExportURL: URL?
+
+    // MARK: View state
+    /// Horizontal zoom of the timeline.
+    var pixelsPerSecond: Double = 120
+    static let zoomRange: ClosedRange<Double> = 20...800
+    var rulerShowsBars = false
+    var showGrid = true
+    var followPlayhead = true
+
+    init(transcriptStore: TranscriptStore = TranscriptStore()) {
+        self.transcriptStore = transcriptStore
+    }
+
+    var title: String {
+        audioURL?.deletingPathExtension().lastPathComponent ?? "Bass visualiser"
+    }
+
+    var hasAudio: Bool { audioURL != nil }
+    var canExport: Bool { !notes.isEmpty }
+
+    static let supportedTypes: [UTType] = {
+        var types: [UTType] = [.mp3, .wav, .mpeg4Audio, .aiff]
+        if let flac = UTType(filenameExtension: "flac") { types.append(flac) }
+        return types
+    }()
+
+    // MARK: - Opening files
+
+    func presentOpenPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Open Audio File"
+        panel.allowedContentTypes = Self.supportedTypes
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        open(url: url)
+    }
+
+    func open(url: URL) {
+        saveTranscriptNow()
+        do {
+            try playback.load(url: url)
+        } catch {
+            errorMessage = "Couldn’t open “\(url.lastPathComponent)”: \(error.localizedDescription)"
+            return
+        }
+        isApplyingAnalysis = true
+        audioURL = url
+        notes = []
+        selectedNoteID = nil
+        grid = TempoGrid()
+        analysis = nil
+        heatmapImage = nil
+        isTranscriptEdited = false
+        restoredSavedEdits = nil
+        undoManager.removeAllActions()
+        undoRevision += 1
+        isApplyingAnalysis = false
+        NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        analyze(restoringSavedEdits: true)
+    }
+
+    /// Accepts drops from Finder; returns true if a supported file was opened.
+    @discardableResult
+    func handleDrop(_ urls: [URL]) -> Bool {
+        guard let url = urls.first(where: Self.isSupported) else { return false }
+        open(url: url)
+        return true
+    }
+
+    static func isSupported(_ url: URL) -> Bool {
+        guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+        return supportedTypes.contains { type.conforms(to: $0) }
+    }
+
+    // MARK: - Analysis
+
+    /// (Re)runs the full analysis on a background thread. When `restoringSavedEdits` is true and the
+    /// user edited this file before, the saved notes/grid replace the fresh detection.
+    func analyze(restoringSavedEdits: Bool = false) {
+        guard let url = audioURL else { return }
+        analysisWork?.cancel()
+        let settings = self.settings
+        let tuning = self.tuning
+        analysisState = .running(fraction: 0, stage: "Starting")
+
+        let work = Task.detached(priority: .userInitiated) { [weak self] in
+            try AnalysisPipeline.analyze(url: url, settings: settings, tuning: tuning) { progress in
+                Task { @MainActor in self?.report(progress) }
+            }
+        }
+        analysisWork = work
+
+        Task { @MainActor [weak self] in
+            do {
+                let result = try await work.value
+                guard let self, self.analysisWork == work, self.audioURL == url else { return }
+                self.apply(result, restoringSavedEdits: restoringSavedEdits)
+            } catch is CancellationError {
+                // Superseded by a newer analysis.
+            } catch {
+                guard let self, self.analysisWork == work else { return }
+                self.analysisState = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func report(_ progress: AnalysisProgress) {
+        guard isAnalyzing else { return }
+        analysisState = .running(fraction: progress.fraction, stage: progress.stage)
+    }
+
+    private func apply(_ result: AnalysisResult, restoringSavedEdits: Bool) {
+        isApplyingAnalysis = true
+        defer { isApplyingAnalysis = false }
+        analysis = result
+        selectedNoteID = nil
+        if restoringSavedEdits, let url = audioURL, let saved = transcriptStore.load(for: url) {
+            notes = FretAssigner(tuning: tuning).assign(saved.notes)
+            grid = saved.grid
+            isTranscriptEdited = true
+            restoredSavedEdits = saved.savedAt
+        } else {
+            if let url = audioURL, isTranscriptEdited { transcriptStore.remove(for: url) }
+            notes = result.notes
+            grid = result.grid
+            isTranscriptEdited = false
+            restoredSavedEdits = nil
+            undoManager.removeAllActions()
+            undoRevision += 1
+        }
+        rebuildHeatmap()
+        analysisState = .done
+    }
+
+    private func rebuildHeatmap() {
+        guard let analysis else {
+            heatmapImage = nil
+            return
+        }
+        let spectrogram = heatmapMode == .spectrum ? analysis.spectrogram : analysis.salience
+        let reference = spectrogram.quantile(0.995)
+        heatmapHop = spectrogram.hopDuration
+        heatmapImage = HeatmapImage.make(
+            from: spectrogram,
+            reference: max(reference, 1e-9),
+            gainDB: heatmapGain,
+            rangeDB: heatmapRange
+        )
+    }
+
+    // MARK: - Tempo
+
+    var detectedBPM: Double? { analysis?.tempo?.bpm }
+
+    func scaleTempo(by factor: Double) {
+        grid.bpm = min(max(grid.bpm * factor, TempoGrid.bpmRange.lowerBound), TempoGrid.bpmRange.upperBound)
+    }
+
+    func resetTempoToDetected() {
+        guard let analysis else { return }
+        grid = analysis.grid
+    }
+
+    /// Tap tempo: averages the intervals of recent taps (a pause > 2 s starts over).
+    func tapTempo() {
+        let now = Date()
+        if let last = tapTimes.last, now.timeIntervalSince(last) > 2 { tapTimes.removeAll() }
+        tapTimes.append(now)
+        tapTimes = Array(tapTimes.suffix(8))
+        guard tapTimes.count >= 2 else { return }
+        let span = tapTimes.last!.timeIntervalSince(tapTimes.first!)
+        let bpm = 60 / (span / Double(tapTimes.count - 1))
+        grid.bpm = min(max((bpm * 10).rounded() / 10, TempoGrid.bpmRange.lowerBound), TempoGrid.bpmRange.upperBound)
+    }
+
+    func setDownbeatToPlayhead() {
+        grid.downbeat = playback.liveTime()
+    }
+
+    /// Moves bar 1 to `time`, snapping to a detected bass onset within `snapTolerance` seconds.
+    func moveDownbeat(to time: Double, snapTolerance: Double) {
+        var target = max(0, time)
+        if let onset = analysis?.bassOnsets.min(by: { abs($0 - target) < abs($1 - target) }),
+           abs(onset - target) <= snapTolerance {
+            target = onset
+        }
+        grid.downbeat = target
+    }
+
+    // MARK: - Notes
+
+    /// Notes intersecting `range` (seconds), widened by `margin` so labels near tile edges are drawn by both tiles.
+    func notes(overlapping range: ClosedRange<Double>, margin: Double = 0) -> [Note] {
+        let lower = range.lowerBound - margin
+        let upper = range.upperBound + margin
+        return notes.filter { $0.end >= lower && $0.start <= upper }
+    }
+
+    // MARK: - Zoom
+
+    func zoom(by factor: Double) {
+        pixelsPerSecond = min(max(pixelsPerSecond * factor, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+    }
+
+}
