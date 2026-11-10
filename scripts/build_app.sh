@@ -22,12 +22,17 @@ DIST="${DIST:-$ROOT/dist}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 SWIFT="$ROOT/scripts/swiftw"
 
+# Prefer Apple's git: bash (unlike zsh) doesn't fall through to the next PATH entry when the first
+# `git` can't execute (e.g. a stale Intel-only /usr/local/bin/git on Apple silicon without Rosetta).
+GIT=git
+if [[ -x /usr/bin/git ]] && /usr/bin/git --version >/dev/null 2>&1; then GIT=/usr/bin/git; fi
+
 if [[ -z "${VERSION:-}" ]]; then
-  VERSION="$(git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || true)"
+  VERSION="$("$GIT" describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null || true)"
   VERSION="${VERSION#v}"
   VERSION="${VERSION:-0.1.0}"
 fi
-BUILD_NUMBER="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+BUILD_NUMBER="${BUILD_NUMBER:-$("$GIT" rev-list --count HEAD 2>/dev/null || echo 1)}"
 
 echo "==> Bass visualiser $VERSION ($BUILD_NUMBER) — $CONFIG — [$ARCHS]"
 
