@@ -32,6 +32,7 @@ public enum OnsetDetector {
         hopSeconds: Double = 0.01,
         compression: Float = 100,
         maxFrequency: Double? = nil,
+        minFrequency: Double? = nil,
         lag: Int = 1
     ) -> OnsetEnvelope {
         var size = 16
@@ -44,6 +45,7 @@ public enum OnsetDetector {
         if let maxFrequency {
             binCount = min(binCount, max(2, Int(maxFrequency / sampleRate * Double(size)) + 1))
         }
+        let firstBin = minFrequency.map { min(binCount - 1, max(0, Int($0 / sampleRate * Double(size)))) } ?? 0
 
         var padded = [Float](repeating: 0, count: half + signal.count + size)
         padded.replaceSubrange(half..<(half + signal.count), with: signal)
@@ -70,7 +72,7 @@ public enum OnsetDetector {
             vDSP.multiply(padded[offset..<(offset + size)], window, result: &frame)
             dft.transform(inputReal: frame, inputImaginary: zeros, outputReal: &real, outputImaginary: &imag)
             for k in 0..<binCount {
-                current[k] = log1pf(compression * (real[k] * real[k] + imag[k] * imag[k]).squareRoot())
+                current[k] = k < firstBin ? 0 : log1pf(compression * (real[k] * real[k] + imag[k] * imag[k]).squareRoot())
             }
             let slot = t % lag
             if t >= lag {

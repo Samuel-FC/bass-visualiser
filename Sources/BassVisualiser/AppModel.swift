@@ -37,6 +37,8 @@ final class AppModel {
     enum HeatmapMode: String, CaseIterable, Identifiable {
         case spectrum = "Spectrum"
         case salience = "Notes"
+        /// NNLS-style bass chromagram: 12 pitch classes, octave-folded.
+        case bassChroma = "Chroma"
         var id: String { rawValue }
     }
 
@@ -68,6 +70,9 @@ final class AppModel {
     /// Set when edits from a previous session were restored on open.
     var restoredSavedEdits: Date?
     @ObservationIgnored let transcriptStore: TranscriptStore
+    @ObservationIgnored let separation = SeparationService()
+    private(set) var separationModelInstalled = false
+    private(set) var modelDownloadProgress: Double?
     @ObservationIgnored var autosaveTask: Task<Void, Never>?
     @ObservationIgnored var isApplyingAnalysis = false
     var lastExportURL: URL?
@@ -82,6 +87,7 @@ final class AppModel {
 
     init(transcriptStore: TranscriptStore = TranscriptStore()) {
         self.transcriptStore = transcriptStore
+        separationModelInstalled = separation.isModelInstalled
     }
 
     var title: String {
@@ -155,10 +161,12 @@ final class AppModel {
         analysisWork?.cancel()
         let settings = self.settings
         let tuning = self.tuning
+        let separation = settings.separateBass && separationModelInstalled ? self.separation : nil
         analysisState = .running(fraction: 0, stage: "Starting")
+        playbackSource = .mix
 
         let work = Task.detached(priority: .userInitiated) { [weak self] in
-            try AnalysisPipeline.analyze(url: url, settings: settings, tuning: tuning) { progress in
+            try AnalysisPipeline.analyze(url: url, settings: settings, tuning: tuning, separation: separation) { progress in
                 Task { @MainActor in self?.report(progress) }
             }
         }
@@ -189,7 +197,7 @@ final class AppModel {
         analysis = result
         selectedNoteID = nil
         if restoringSavedEdits, let url = audioURL, let saved = transcriptStore.load(for: url) {
-            notes = FretAssigner(tuning: tuning).assign(saved.notes)
+            notes = FretAssigner(tuning: tuning, style: settings.fingering).assign(saved.notes)
             grid = saved.grid
             isTranscriptEdited = true
             restoredSavedEdits = saved.savedAt
@@ -211,7 +219,11 @@ final class AppModel {
             heatmapImage = nil
             return
         }
-        let spectrogram = heatmapMode == .spectrum ? analysis.spectrogram : analysis.salience
+        let spectrogram: PitchSpectrogram = switch heatmapMode {
+        case .spectrum: analysis.spectrogram
+        case .salience: analysis.salience
+        case .bassChroma: Self.bassChroma(of: analysis.salience)
+        }
         let reference = spectrogram.quantile(0.995)
         heatmapHop = spectrogram.hopDuration
         heatmapImage = HeatmapImage.make(
@@ -220,6 +232,105 @@ final class AppModel {
             gainDB: heatmapGain,
             rangeDB: heatmapRange
         )
+    }
+
+    /// Folds note salience (one bin per semitone) into 12 pitch classes, C at the bottom.
+    static func bassChroma(of salience: PitchSpectrogram) -> PitchSpectrogram {
+        var values = [Float](repeating: 0, count: salience.frameCount * 12)
+        for frame in 0..<salience.frameCount {
+            for bin in 0..<salience.binCount {
+                let pc = ((Int(salience.binMidi[bin].rounded()) % 12) + 12) % 12
+                values[frame * 12 + pc] += salience.values[frame * salience.binCount + bin]
+            }
+        }
+        return PitchSpectrogram(frameCount: salience.frameCount, binCount: 12, values: values, hopDuration: salience.hopDuration, binMidi: (0..<12).map(Double.init))
+    }
+
+    // MARK: - Stem separation & playback source
+
+    enum PlaybackSource: String, CaseIterable, Identifiable {
+        case mix = "Mix"
+        case bass = "Bass"
+        case withoutBass = "No bass"
+        var id: String { rawValue }
+    }
+
+    var stems: StemFiles? { analysis?.stems }
+
+    /// Chords as shown in the chord lane (flickers under a beat dropped).
+    var displayChords: [ChordLabel] {
+        ChordLabel.forDisplay(analysis?.chords ?? [], minimumDuration: grid.secondsPerBeat)
+    }
+
+    var playbackSource: PlaybackSource = .mix {
+        didSet {
+            guard playbackSource != oldValue, let audioURL else { return }
+            let url: URL = switch playbackSource {
+            case .mix: audioURL
+            case .bass: stems?.bass ?? audioURL
+            case .withoutBass: stems?.withoutBass ?? audioURL
+            }
+            do {
+                try playback.replaceSource(url: url)
+            } catch {
+                errorMessage = "Couldn’t switch playback: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Disk space used by cached stems (bytes).
+    var stemCacheSize: Int64 { separation.cache.diskUsage() }
+
+    func clearStemCache() {
+        do {
+            try separation.cache.removeAll()
+            if playbackSource != .mix { playbackSource = .mix }
+            analysis?.stems = nil
+        } catch {
+            errorMessage = "Couldn’t clear the stem cache: \(error.localizedDescription)"
+        }
+    }
+
+    func refreshSeparationStatus() {
+        separationModelInstalled = separation.isModelInstalled
+    }
+
+    /// Downloads and installs the HTDemucs model, then re-analyses the open file with separation.
+    func installSeparationModel() {
+        guard modelDownloadProgress == nil else { return }
+        modelDownloadProgress = 0
+        let separation = self.separation
+        Task { @MainActor [weak self] in
+            do {
+                try await separation.installModel { fraction in
+                    Task { @MainActor in self?.modelDownloadProgress = fraction }
+                }
+                self?.modelDownloadProgress = nil
+                self?.refreshSeparationStatus()
+                if let self, self.hasAudio, !self.isTranscriptEdited { self.analyze() }
+            } catch {
+                self?.modelDownloadProgress = nil
+                self?.errorMessage = "Couldn’t install the separation model: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// True when analysis settings changed since the last analysis (fingering doesn't count: it
+    /// applies immediately).
+    var settingsNeedReanalysis: Bool {
+        guard var used = analysis?.settings else { return false }
+        used.fingering = settings.fingering
+        return used != settings
+    }
+
+    // MARK: - Fingering
+
+    var fingeringStyle: FingeringStyle {
+        get { settings.fingering }
+        set {
+            settings.fingering = newValue
+            notes = FretAssigner(tuning: tuning, style: newValue).assign(notes)
+        }
     }
 
     // MARK: - Tempo

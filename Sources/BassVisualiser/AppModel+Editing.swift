@@ -27,7 +27,7 @@ extension AppModel {
     }
 
     private func commitEdit(_ actionName: String, previous: [Note]) {
-        notes = FretAssigner(tuning: tuning).assign(notes)
+        notes = FretAssigner(tuning: tuning, style: settings.fingering).assign(notes)
         guard notes != previous else { return }
         registerUndo(actionName, previous: previous)
         transcriptDidChange()
@@ -225,7 +225,7 @@ extension AppModel {
     // MARK: - Export & clipboard
 
     func makeTabDocument() -> TabDocument {
-        TabDocument.make(title: title, notes: notes, grid: grid, tuning: tuning)
+        TabDocument.make(title: title, notes: notes, grid: grid, tuning: tuning, chords: analysis?.chords ?? [])
     }
 
     func copyTabAsText() {

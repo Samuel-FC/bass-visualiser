@@ -65,6 +65,19 @@ struct TransportBar: View {
                     .help("Double-click to reset to 100%")
             }
 
+            if model.stems != nil {
+                Picker("Play", selection: Bindable(model).playbackSource) {
+                    ForEach(AppModel.PlaybackSource.allCases) { source in
+                        Text(source.rawValue).tag(source)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 170)
+                .controlSize(.small)
+                .help("Listen to the full mix, the separated bass alone, or the song without bass (play along)")
+            }
+
             Toggle(isOn: Binding(get: { playback.bassSolo }, set: { playback.bassSolo = $0 })) {
                 Label("Bass solo", systemImage: "speaker.wave.2")
             }

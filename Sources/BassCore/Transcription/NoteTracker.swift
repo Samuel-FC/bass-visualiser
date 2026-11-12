@@ -34,6 +34,15 @@ public struct NoteTracker: Sendable {
         /// 0…1. Removes short, weak notes (typically kick drums and bleed): a note survives when
         /// velocity × min(1, duration / 250 ms) ≥ 0.05 + 0.3 · cleanup. 0 keeps everything.
         public var cleanup: Double = 0.5
+        /// 0…1. How much detected chords favour their root/bass (and chord tones) as bass notes.
+        public var chordGuidance: Double = 1.0
+        /// Pitch votes inside a note decay with time since its attack (seconds; 0 = uniform). Early
+        /// frames identify the octave best; later ones get smeared by long low-frequency windows.
+        public var voteDecay: Double = 0.25
+        /// Sub-octave doubling (a sine an octave under the bass, common in modern mixes) makes notes
+        /// read an octave low. A low note whose 3rd harmonic is more than this many dB below its
+        /// octave has no real odd harmonics, so it's moved up an octave. nil disables.
+        public var subOctaveThreshold: Double? = -20
 
         var minimumStrength: Double { cleanup <= 0 ? 0 : 0.05 + 0.3 * min(max(cleanup, 0), 1) }
 
@@ -52,7 +61,53 @@ public struct NoteTracker: Sendable {
     /// - Parameters:
     ///   - salience: frames × notes (from `HarmonicSalience`).
     ///   - onsets: onset times in seconds (bass onsets).
-    public func track(salience: PitchSpectrogram, onsets: [Double]) -> [Note] {
+    ///   - chords: detected chords, used to favour chord roots and tones.
+    ///   - spectrogram: the CQT the salience came from, used for the sub-octave check.
+    public func track(salience: PitchSpectrogram, onsets: [Double], chords: [ChordLabel] = [], spectrogram: PitchSpectrogram? = nil) -> [Note] {
+        let notes = trackNotes(salience: salience, onsets: onsets, chords: chords)
+        guard let spectrogram, let threshold = parameters.subOctaveThreshold else { return notes }
+        return Self.correctSubOctaves(notes, spectrogram: spectrogram, threshold: threshold, highestNote: parameters.highestNote)
+    }
+
+    /// Moves notes up an octave when they are really a sub-octave doubling (see `subOctaveThreshold`).
+    static func correctSubOctaves(_ notes: [Note], spectrogram: PitchSpectrogram, threshold: Double, highestNote: Int) -> [Note] {
+        guard let lowest = spectrogram.binMidi.first, let highest = spectrogram.binMidi.last, spectrogram.binCount > 1 else { return notes }
+        let binsPerSemitone = Double(spectrogram.binCount - 1) / (highest - lowest)
+        func meanMagnitude(_ midi: Double, _ first: Int, _ last: Int) -> Double {
+            let bin = Int(((midi - lowest) * binsPerSemitone).rounded())
+            guard bin >= 0, bin < spectrogram.binCount else { return 0 }
+            var sum = 0.0
+            for t in first...last { sum += Double(spectrogram.value(frame: t, bin: bin)) }
+            return sum / Double(last - first + 1)
+        }
+        return notes.map { note in
+            var note = note
+            let third = Double(note.midi) + 19.02
+            // Only where the 3rd harmonic is still well inside the analysed band (and the low-pass).
+            guard note.midi + 12 <= highestNote, third <= highest - 2, Pitch.frequency(midi: third) <= 300 else { return note }
+            let first = spectrogram.frameIndex(at: note.start + 0.03)
+            let last = max(first, spectrogram.frameIndex(at: note.end) - 1)
+            let fundamental = meanMagnitude(Double(note.midi), first, last)
+            let octave = meanMagnitude(Double(note.midi) + 12, first, last)
+            let odd = meanMagnitude(third, first, last)
+            let upperHarmonic = meanMagnitude(Double(note.midi) + 24, first, last)
+            guard octave > 0, fundamental > 0 else { return note }
+            // A doubling has (1) no real odd harmonics, (2) a strong octave above it and (3) that
+            // octave has overtones of its own — it's the actual bass note. A genuine low note with a
+            // mellow tone fails (2); a plain two-partial tone fails (3).
+            let oddToOctave = 20 * log10(max(odd, 1e-12) / octave)
+            let octaveToFundamental = 20 * log10(octave / fundamental)
+            let upperToOctave = 20 * log10(max(upperHarmonic, 1e-12) / octave)
+            if oddToOctave < threshold, octaveToFundamental > -12, upperToOctave > -20 {
+                note.midi += 12
+                note.position = nil
+                note.isPositionLocked = false
+            }
+            return note
+        }
+    }
+
+    func trackNotes(salience: PitchSpectrogram, onsets: [Double], chords: [ChordLabel]) -> [Note] {
         let frames = salience.frameCount
         let p = parameters
         // Only pitches up to the bass ceiling are candidate states.
@@ -89,13 +144,23 @@ public struct NoteTracker: Sendable {
         let silenceWeight = pow(p.threshold, gamma)
         var emission = [Double](repeating: 0, count: frames * states)
         var weights = [Double](repeating: 0, count: notes)
+        let rootBoost = 1 + 0.5 * p.chordGuidance, toneBoost = 1 + 0.2 * p.chordGuidance
+        var chordIndex = 0
         for t in 0..<frames {
             let base = t * notes
+            let time = Double(t) * hop
+            while chordIndex + 1 < chords.count && chords[chordIndex + 1].start <= time { chordIndex += 1 }
+            let chord: ChordLabel? = chords.isEmpty || chords[chordIndex].start > time || chords[chordIndex].isNoChord ? nil : chords[chordIndex]
+            let tones = chord?.pitchClasses ?? []
             var strongest: Float = 0
             for n in 0..<notes {
                 let value = smoothed[base + n]
                 strongest = max(strongest, value)
                 weights[n] = pow(Double(value / reference), gamma) * prior[n]
+                if let chord, p.chordGuidance > 0 {
+                    let pc = allowedMidi[n] % 12
+                    if pc == chord.root || pc == chord.bass { weights[n] *= rootBoost } else if tones.contains(pc) { weights[n] *= toneBoost }
+                }
             }
             // Lowest-voice rule: only when the strongest candidate sits above the bass register
             // (vocals, keys). Inside the register it would promote kick drums over real bass notes.
@@ -185,44 +250,124 @@ public struct NoteTracker: Sendable {
             runStart = t
         }
 
-        // Convert to notes, splitting repeated pitches at onsets inside a segment.
-        let sortedOnsets = onsets.sorted()
-        var result: [Note] = []
-        for segment in segments {
-            let midi = allowedMidi[segment.state - 1]
-            var start = Double(segment.start) * hop
-            let end = Double(segment.end) * hop
-            start = snap(start, to: sortedOnsets, within: p.onsetSnap)
-            let inner = sortedOnsets.filter { $0 > start + p.minimumDuration && $0 < end - p.minimumDuration }
-            var boundaries = [start] + inner + [end]
-            boundaries = boundaries.sorted()
-            for i in 0..<(boundaries.count - 1) {
-                let s = boundaries[i], e = boundaries[i + 1]
-                guard e - s >= p.minimumDuration else { continue }
-                let (confidence, velocity) = strength(of: allowed[segment.state - 1], from: s, to: e, in: salience, reference: reference)
-                result.append(Note(midi: midi, start: s, end: e, confidence: confidence, velocity: velocity))
-            }
-        }
+        return Self.notesByOnsetIntervals(
+            segments: segments.map { segment in
+                let s = Double(segment.start) * hop, e = Double(segment.end) * hop
+                let bin = allowed[segment.state - 1]
+                let (confidence, velocity) = strength(of: bin, from: s, to: e, in: salience, reference: reference)
+                return VoicedSegment(midi: allowedMidi[segment.state - 1], start: s, end: e, confidence: confidence, velocity: velocity)
+            },
+            onsets: onsets.sorted(),
+            parameters: p
+        )
+    }
 
-        // Drop short, weak notes (kick drums, bleed).
+    /// A run of frames the Viterbi path assigned to one pitch.
+    struct VoicedSegment {
+        var midi: Int
+        var start: Double
+        var end: Double
+        var confidence: Float
+        var velocity: Float
+        var duration: Double { end - start }
+    }
+
+    /// Onset-interval voting. Each interval between attacks becomes (at most) one note whose pitch has
+    /// the most salience-weighted time in it — ignoring the attack itself, where kick drums and pick
+    /// noise briefly smear the pitch. Inside an interval, a gap in the winning pitch still splits a
+    /// repeated note (missed onset), and a long, strong *different* pitch becomes its own note
+    /// (hammer-ons, slides) — but octave/semitone "ghosts" of the winner never do.
+    static func notesByOnsetIntervals(segments: [VoicedSegment], onsets: [Double], parameters p: Parameters) -> [Note] {
+        guard !segments.isEmpty else { return [] }
+        let attackZone = 0.03
         let minimumStrength = p.minimumStrength
-        result.removeAll { Double($0.velocity) * min(1, $0.duration / 0.25) < minimumStrength }
+        let end = segments.map(\.end).max() ?? 0
 
-        // Keep notes monophonic after snapping: trim any overlap with the following note.
-        result.sort { $0.start < $1.start }
-        var cleaned: [Note] = []
-        for var note in result {
-            if var last = cleaned.last, last.end > note.start {
-                last.end = note.start
-                cleaned[cleaned.count - 1] = last
-                if last.duration < p.minimumDuration { cleaned.removeLast() }
-            }
-            if note.duration >= p.minimumDuration {
-                note.end = max(note.end, note.start + p.minimumDuration)
-                cleaned.append(note)
-            }
+        // Boundaries: onsets, plus starts of segments that follow silence with no onset nearby.
+        var boundaries = onsets
+        for (i, segment) in segments.enumerated() {
+            let afterSilence = i == 0 || segment.start - segments[i - 1].end > 0.04
+            let nearOnset = onsets.contains { abs($0 - segment.start) <= p.onsetSnap }
+            if afterSilence && !nearOnset { boundaries.append(segment.start) }
         }
-        return cleaned
+        boundaries = boundaries.filter { $0 < end }.sorted()
+        var deduplicated: [Double] = []
+        for b in boundaries where deduplicated.last.map({ b - $0 >= p.minimumDuration }) ?? true {
+            deduplicated.append(b)
+        }
+        boundaries = deduplicated + [end]
+
+        func isGhost(_ midi: Int, of winner: Int, duration: Double) -> Bool {
+            let interval = abs(midi - winner)
+            return interval == 0 || interval == 12 || interval == 24 || (interval == 1 && duration < 0.2)
+        }
+
+        var notes: [Note] = []
+        for i in 0..<(boundaries.count - 1) {
+            let lo = boundaries[i], hi = boundaries[i + 1]
+            // Overlapping pieces of segments, clipped to the interval minus the attack zone.
+            let pieces: [VoicedSegment] = segments.compactMap { segment in
+                let s = max(segment.start, lo + attackZone), e = min(segment.end, hi)
+                guard e > s else { return nil }
+                var piece = segment
+                piece.start = s
+                piece.end = e
+                return piece
+            }
+            guard !pieces.isEmpty else { continue }
+            var votes: [Int: Double] = [:]
+            for piece in pieces {
+                var weight = piece.duration * Double(piece.velocity)
+                if p.voteDecay > 0 {
+                    // ∫ exp(−(t − lo)/τ) dt over the piece, normalised per second.
+                    let a = (piece.start - lo) / p.voteDecay, b = (piece.end - lo) / p.voteDecay
+                    weight = Double(piece.velocity) * p.voteDecay * (exp(-a) - exp(-b))
+                }
+                votes[piece.midi, default: 0] += weight
+            }
+            guard let winner = votes.max(by: { $0.value < $1.value })?.key else { continue }
+            let winning = pieces.filter { $0.midi == winner }
+            let covered = winning.reduce(0) { $0 + $1.duration }
+            let peak = winning.map(\.velocity).max() ?? 0
+            let confidence = winning.map(\.confidence).max() ?? 0
+
+            // Note span: from the boundary (an attack) to where the winning pitch ends in this interval.
+            var noteStart = lo
+            if !onsets.contains(where: { abs($0 - lo) < 1e-9 }), let first = winning.first { noteStart = min(lo, first.start) }
+            let noteEnd = max(winning.map(\.end).max() ?? hi, noteStart + p.minimumDuration)
+            guard Double(peak) * min(1, (noteEnd - noteStart) / 0.25) >= minimumStrength,
+                  covered >= p.minimumDuration * 0.75
+            else { continue }
+
+            // Split points: re-attacks of the winner after a gap (missed onset) and legato note changes.
+            var splits: [(time: Double, midi: Int, velocity: Float, confidence: Float)] = []
+            for (k, piece) in winning.enumerated() where k > 0 {
+                if piece.start - winning[k - 1].end >= 0.04, piece.duration >= 0.08 {
+                    splits.append((piece.start, winner, piece.velocity, piece.confidence))
+                }
+            }
+            for piece in pieces where !isGhost(piece.midi, of: winner, duration: piece.duration) {
+                if piece.duration >= 0.1, piece.velocity >= 0.5, piece.start - lo >= 0.06 {
+                    splits.append((piece.start, piece.midi, piece.velocity, piece.confidence))
+                }
+            }
+            splits.sort { $0.time < $1.time }
+
+            var current = (start: noteStart, midi: winner, velocity: peak, confidence: confidence)
+            for split in splits where split.time - current.start >= p.minimumDuration {
+                notes.append(Note(midi: current.midi, start: current.start, end: split.time, confidence: current.confidence, velocity: current.velocity))
+                current = (split.time, split.midi, split.velocity, split.confidence)
+            }
+            let currentEnd = current.midi == winner ? noteEnd : (pieces.filter { $0.midi == current.midi }.map(\.end).max() ?? noteEnd)
+            notes.append(Note(midi: current.midi, start: current.start, end: max(currentEnd, current.start + p.minimumDuration), confidence: current.confidence, velocity: current.velocity))
+        }
+
+        // Monophonic: trim overlaps.
+        notes.sort { $0.start < $1.start }
+        for k in notes.indices.dropLast() where notes[k].end > notes[k + 1].start {
+            notes[k].end = max(notes[k + 1].start, notes[k].start + 0.01)
+        }
+        return notes
     }
 
     /// Per-note running median over `length` frames, returned frame-major for the given bins.

@@ -67,20 +67,31 @@ struct TabLayoutTests {
         Riff
         Standard (E A D G) · ♩ = 120 · 4/4
 
-          1                                2
-        G|--------------------------------|--------------------------------|
-        D|--------------------------------|0-------2-----------------------|
-        A|----------------0---------------|--------------------------------|
-        E|0-------3-----------------------|--------------------------------|
+          1                 2
+        G|-----------------|-----------------|
+        D|-----------------|-0---2-----------|
+        A|---------0-------|-----------------|
+        E|-0---3-----------|-----------------|
+           1 + 2 + 3 + 4 +   1 + 2 + 3 + 4 +
 
         """
         #expect(text == expected, "\n\(text)")
     }
 
+    @Test func sixteenthNotesKeepTheSixteenthGrid() {
+        let notes = [note(28, 0.5, 0.6, string: 0, fret: 0), note(31, 0.625, 0.75, string: 0, fret: 3)] // 16th apart
+        let doc = TabDocument.make(title: "S", notes: notes, grid: grid, tuning: .standardBass)
+        #expect(doc.stepsPerSlot == 1)
+        let text = ASCIITabRenderer.render(doc, includeHeader: false)
+        #expect(text.contains("E|-0-3"))
+        #expect(text.contains("1 e + a 2 e + a"))
+    }
+
     @Test func asciiWidensCellsForTwoDigitFrets() {
         let doc = TabDocument.make(title: "Hi", notes: [note(40, 0.5, 0.6, string: 0, fret: 12)], grid: grid, tuning: .standardBass)
         let line = ASCIITabRenderer.render(doc, includeHeader: false).split(separator: "\n").first { $0.hasPrefix("E|") }!
-        #expect(line == "E|12" + String(repeating: "-", count: 46) + "|")
+        // 8th-note grid with 3-character cells: leading dash + 8 × 3.
+        #expect(line == "E|-12" + String(repeating: "-", count: 22) + "|")
     }
 }
 

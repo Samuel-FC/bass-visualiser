@@ -27,6 +27,9 @@ enum Theme {
     static let tabLine = Color.secondary.opacity(0.6)
 
     static let rulerHeight: CGFloat = 24
+    static let chordLaneHeight: CGFloat = 20
+    static let chordFill = Color(red: 0.55, green: 0.45, blue: 0.95).opacity(0.22)
+    static let chordStroke = Color(red: 0.62, green: 0.52, blue: 1.0).opacity(0.7)
     static let tabHeight: CGFloat = 112
     static let gutterWidth: CGFloat = 44
     static let tileWidth: CGFloat = 512

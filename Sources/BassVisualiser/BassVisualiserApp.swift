@@ -65,6 +65,10 @@ struct AppCommands: Commands {
             Button("Export Tab PDF…") { model.exportTabPDF() }
                 .keyboardShortcut("e")
                 .disabled(!model.canExport)
+            Divider()
+            Button("Clear Cached Stems (\(ByteCountFormatter.string(fromByteCount: model.stemCacheSize, countStyle: .file)))") {
+                model.clearStemCache()
+            }
         }
         CommandGroup(replacing: .undoRedo) {
             Button(model.undoTitle) { model.undo() }

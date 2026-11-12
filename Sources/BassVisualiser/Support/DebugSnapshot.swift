@@ -3,7 +3,8 @@ import AppKit
 /// Developer aid: launch with `--snapshot=<out.png>` to render the main window into a PNG and quit.
 /// Optional: `--open=<audio file>` loads a file first, `--play-at=<seconds>` seeks the playhead, `--play` starts playback,
 /// `--snapshot-delay=<seconds>` waits longer (e.g. for analysis), `--window-size=<w>x<h>` resizes,
-/// `--select-note=<index>`, `--tool=draw`, `--zoom=<px per s>`, `--heatmap=notes` set up the view.
+/// `--select-note=<index>`, `--select-at=<seconds>`, `--tool=draw`, `--zoom=<px per s>`,
+/// `--heatmap=notes|chroma`, `--source=bass` set up the view.
 ///
 /// Flags are single `--key=value` tokens on purpose: AppKit pairs up `-key value` arguments and treats a
 /// leftover bare path as a file to open at launch, which suppresses the main window.
@@ -43,7 +44,16 @@ enum DebugSnapshot {
             }
             if value(after: "--tool") == "draw" { model.tool = .draw }
             if let zoom = value(after: "--zoom").flatMap(Double.init) { model.pixelsPerSecond = zoom }
-            if value(after: "--heatmap") == "notes" { model.heatmapMode = .salience }
+            switch value(after: "--heatmap") {
+            case "notes": model.heatmapMode = .salience
+            case "chroma": model.heatmapMode = .bassChroma
+            default: break
+            }
+            if let time = value(after: "--select-at").flatMap(Double.init),
+               let note = model.notes.sorted(by: { $0.start < $1.start }).first(where: { $0.start >= time }) {
+                model.select(note.id)
+            }
+            if value(after: "--source") == "bass" { model.playbackSource = .bass }
             if shouldPlay {
                 model.playback.play()
             }

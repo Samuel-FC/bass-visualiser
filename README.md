@@ -6,12 +6,18 @@ clean 4-string bass tablature. It replaces the old Sonic Visualiser + NNLS-Chrom
 - Open `.mp3`, `.wav`, `.m4a`, `.flac` (or `.aiff`) files by drag and drop or ⌘O.
 - Log-frequency pitch heatmap of the bass register (E1–E4), with a playback cursor that stays in sync.
 - Playback at 25–150 % speed with pitch preserved, plus a "bass solo" low-pass monitor.
-- Automatic bassline transcription and playable fret selection for standard E A D G tuning.
-- Tab view aligned to the audio timeline, and **Export Tab PDF**.
+- **AI bass separation** (HTDemucs, on-device via Core ML): analyses the isolated bass and drums, and lets you play the mix, the bass alone, or the song without bass.
+- Automatic bassline transcription, Chordino-style **chord detection**, and fret placement in three styles: lowest frets, position playing, or prefer E/A strings.
+- Tab view aligned to the audio timeline, with chord symbols. **Export Tab PDF** writes full-length tab on an 8th- or 16th-note grid with chords above the bars.
 
 ## Using it
-1. Open or drop an audio file. Analysis starts automatically and takes about a second for a song.
-2. Check the heatmap. **Spectrum** shows raw log-frequency energy (3 bins per semitone). **Notes** shows harmonic-aware note salience, in the style of NNLS-Chroma. Gain and Contrast work like Sonic Visualiser's normalisation.
+1. Open or drop an audio file. Analysis starts automatically. The first time, click **Download Separation Model (287 MB)** in the sidebar; after that each new song is separated once (about 30 s) and then analysed in about a second.
+2. Check the heatmap:
+   - **Spectrum** shows raw log-frequency energy (3 bins per semitone).
+   - **Notes** shows harmonic-aware note salience, like NNLS-Chroma's semitone spectrum.
+   - **Chroma** is an NNLS-style bass chromagram (12 pitch classes).
+
+   The chord lane above the heatmap shows the detected chords. Gain and Contrast work like Sonic Visualiser's normalisation.
 3. Fix the grid. The detected BPM, ÷2 / ×2, Tap (T), time signature, and the orange bar-1 marker on the ruler (drag it, or use "Set to Playhead").
 4. Correct the notes:
 

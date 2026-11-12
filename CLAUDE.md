@@ -20,16 +20,34 @@ NNLS-Chroma workflow.
 Always run Swift through `scripts/swiftw` (the Makefile does). Don't call `swift build` or `swift test` directly. See the toolchain notes below.
 
 ### Headless analysis (no UI)
-`BassVisualiser --analyze=/abs/path/song.wav [--pdf=out.pdf] [--ascii] [--stats] [--notes-csv=notes.csv] [--cutoff=350] [--sensitivity=0.5] [--letter]`
-runs the whole pipeline, prints a summary (tempo, note count, timing) and exits (`Support/HeadlessCLI.swift`).
-Use the release binary (`scripts/swiftw build -c release --show-bin-path`); debug DSP is ~20× slower.
+`BassVisualiser --analyze=/abs/path/song.mp3 [--pdf=out.pdf] [--ascii] [--stats] [--notes-csv=notes.csv] [--compare-tab=ref.tab]`
+`[--separate | --no-separate] [--no-chords] [--fingering=lowest|position|thick] [--cutoff=350] [--sensitivity=0.5] [--letter] [--verbose]`
+runs the whole pipeline, prints a summary and exits (`Support/HeadlessCLI.swift`).
+- `--separate` downloads the HTDemucs model if it's missing. Separation is used whenever the model is installed, unless `--no-separate`.
+- `--compare-tab` prints the scorecard against a reference ASCII tab (see below).
+- `--stats` adds tuning, the chord count, a register histogram and the note-length distribution.
+
+Use the release binary (`.build/arm64-apple-macosx/release/BassVisualiser` after `scripts/swiftw build -c release --product BassVisualiser`). Debug DSP is about 20× slower.
+
+### Measuring against a published tab (the real accuracy target)
+`TestAudio/hypotheticals.reftab` (gitignored, so a copyrighted transcription never lands in the repo) is the user's published tab for Lake Street Dive "Hypotheticals" (`~/Downloads/Lake Street Dive - Hypotheticals.mp3`). It's typed in ASCII and has a `# riff-bars: 1-7` line.
+
+`TabParser` reads it and `TabComparison.compareAllPhases` scores generated tabs with these metrics:
+- bar F1 (slot + pitch, against each bar's best-matching reference bar)
+- pitch-only F1
+- exact and good bars
+- fingering placement agreement
+- a rhythm-independent riff search
+- the bar-1 shift that would align best, which separates downbeat errors from note errors
+
+History: bar F1 26% → 61%, good bars 0 → 40, exact bars 0 → 25, tempo 109 → 164 BPM. Re-run it after any analysis change, together with the synthetic mixes.
 
 ### Verifying the UI without Screen Recording permission
 The app has developer launch flags (`Sources/BassVisualiser/Support/DebugSnapshot.swift`). They render the window into a PNG and then quit. The snapshot waits for the analysis to finish:
 ```
 "dist/Bass visualiser.app/Contents/MacOS/BassVisualiser" --open=/abs/path/song.wav \
     --play-at=6.0 --snapshot-delay=1 --window-size=1400x900 --snapshot=/tmp/shot.png \
-    [--play] [--select-note=8] [--zoom=200] [--heatmap=notes] [--tool=draw]
+    [--play] [--select-note=8] [--select-at=47] [--zoom=200] [--heatmap=notes|chroma] [--source=bass] [--tool=draw]
 ```
 Use only `--key=value` tokens. AppKit treats a bare path argument as a file to open at launch, and then SwiftUI never creates the main window.
 Starting playback before the window exists also prevents it from appearing, which is why `--play` waits for the window.
@@ -46,18 +64,23 @@ Liquid Glass materials, such as the selected segment of the toolbar picker, don'
 
 ## Architecture
 ```
-Sources/BassCore/        Pure logic. Foundation + Accelerate + AVFoundation + CoreGraphics/CoreText only.
+Sources/BassCore/        Pure logic. Foundation, Accelerate, AVFoundation, CoreML, CryptoKit, CoreGraphics/CoreText only.
   Music/                 Pitch helpers (MIDI ↔ Hz, names)
-  Audio/                 AudioLoader (AVAudioFile → mono Float32)
-  DSP/                   low-pass, decimation, constant-Q, NNLS harmonic salience, onsets, tempo
-  Transcription/         Note model, Viterbi note tracker, AnalysisPipeline
-  Tab/                   Tuning, TempoGrid, FretAssigner, Quantizer, TabLayout
-  Export/                TabPDFRenderer (Core Graphics PDF + Core Text), ASCIITabRenderer
+  Audio/                 AudioLoader (mono, or stereo resampled via AVAudioConverter; WAV writing)
+  Separation/            HTDemucs Core ML: ModelStore (pinned HF download, SHA-256, ditto unzip, compile),
+                         StemSeparator (Demucs-style chunking with overlap-add), StemCache, SeparationService
+  DSP/                   low-pass, decimation, constant-Q, NNLS harmonic salience, onsets (band-limited),
+                         tempo (meter-aware tatum), TuningEstimator
+  Harmony/               ChordLabel, ChordEstimator (Chordino-style chroma → templates → Viterbi; downbeat from changes)
+  Transcription/         Note model, NoteTracker (Viterbi + onset-interval voting + sub-octave check), AnalysisPipeline
+  Tab/                   Tuning, TempoGrid, FretAssigner (fingering styles), Quantizer, TabLayout (8th/16th grid, chords),
+                         TabParser + TabComparison (scoring against published tabs)
+  Export/                TabPDFRenderer (Core Graphics PDF + Core Text, chord symbols), ASCIITabRenderer
 Sources/BassVisualiser/  SwiftUI app shell
   AppModel.swift         @Observable @MainActor central state (file, analysis, heatmap, grid, notes, zoom)
   AppModel+Editing.swift note edits (snapshot undo via UndoManager), autosave, copy-as-text, PDF export
   Playback/              AVAudioEngine: player → time-pitch (speed) → low-pass EQ (bass solo) → mixer
-  Views/Timeline/        ruler + heatmap + tab as tiles in one horizontal ScrollView (LazyHStack)
+  Views/Timeline/        ruler + chord lane + heatmap (Spectrum / Notes / Chroma) + tab as tiles in one ScrollView
   Rendering/             Theme (colours, heatmap colour scale), heatmap CGImage builder
   Views/NoteInspector    selected-note bar (pitch, string/fret choices, lock, audition, delete)
   Support/               DebugSnapshot (dev flags), HeadlessCLI (--analyze)
@@ -75,7 +98,26 @@ packaging/               Info.plist, entitlements, AppIcon.icns
 - `TempoGrid.bpm` counts beats of `beatUnit` per minute. The finest grid is the 16th note.
 - New DSP or transcription code gets a Swift Testing test driven by a synthetic signal with a known answer (sine, harmonic tone, click track, plucked line).
 - Note edits go through `AppModel.editNotes(_:_:)`, or `beginInteractiveEdit` / `updateNote` / `endInteractiveEdit` for drags. That makes each user action exactly one undo step and re-fingers the unlocked notes. Never mutate `notes` directly from views.
-- Pipeline order: `AudioLoader` → `BassPreprocessor` (Butterworth 8th-order LPF @ cutoff, decimate to ~2.76 kHz) → `ConstantQTransform` (111 bins, ~11.6 ms hop) → `HarmonicSalience` (NNLS over note templates + flat noise atom + kick-drum atoms) → `OnsetDetector` (bass flux ≤ cutoff + 50 Hz, lag 2; full-band flux for tempo) → `TempoEstimator` → `NoteTracker` (Viterbi) → `FretAssigner` → `TempoGrid.suggested`.
+- **Pipeline order:**
+  1. `AudioLoader`
+  2. `SeparationService` (when the model is installed and `separateBass` is on), giving the bass, drums and without-bass stems
+  3. `BassPreprocessor` (8th-order Butterworth low-pass at the cutoff, decimate to about 2.76 kHz)
+  4. `ConstantQTransform` (111 bins, about 11.6 ms hop)
+  5. `HarmonicSalience` (NNLS over note templates plus a flat noise atom and kick-drum atoms)
+  6. `OnsetDetector` (bass flux up to cutoff + 50 Hz with lag 2; drums or full-band flux for tempo)
+  7. `TempoEstimator`
+  8. A provisional grid
+  9. `ChordEstimator` (on 8th-note segments; its changes pick bar 1)
+  10. `NoteTracker` (Viterbi, onset-interval voting, chord guidance, sub-octave check)
+  11. `FretAssigner` (style from settings)
+  12. `withBarOneBefore`
+- **Lessons from real recordings** (each one is covered by `Tests/BassCoreTests/RealWorldTests.swift`):
+  - **Sub-octave doubling.** Modern mixes often double the bass with a sine an octave below. That made notes read an octave low even in the separated stem. It's fixed in `NoteTracker.correctSubOctaves`: a note moves up an octave when it has no odd harmonics, a strong octave, and the octave has its own overtones.
+  - **3:2 tempo trap.** With steady 8th-note hats every multiple of the 8th autocorrelates equally, so tempo is meter-aware (2 or 4 tatums per beat preferred). Half/double tempo stays ambiguous, which is what the ×2/÷2 buttons are for.
+  - **Syncopated bass.** A syncopated bass line can't decide on-beat vs off-beat. With a drums stem the beat phase comes from the drums (`trustBeatPhase`).
+  - **Anticipated chord changes.** Bands push chord changes an 8th early ("4+"), so chords are estimated per 8th, and an off-beat change counts for the following beat.
+  - **Octave ghosts.** These come from long low-frequency windows plus kick leakage, and are why notes are built by onset-interval voting rather than raw Viterbi segments.
+  - **Tuning.** Both reference songs are within about 1 cent of A440. Tuning is only reported (`--stats`), never compensated.
 - `NoteTracker` is bass-aware because real mixes put vocals and keys below the 350 Hz cut-off:
   - A hard `highestNote` ceiling (default G3).
   - A soft prior above `typicalCeiling` (C3).
@@ -84,7 +126,11 @@ packaging/               Info.plist, entitlements, AppIcon.icns
   - Salience median smoothing.
   - `cleanup`, which drops notes with velocity × min(1, dur/250 ms) below a threshold.
 - Accuracy is regression-tested on two synthetic full mixes in `Tests/BassCoreTests/RealisticMix.swift` (kick/snare/hats, a louder vocal-like melody, keys, a known bass line), with the note-level F-measure in `NoteScore`. When tuning, sweep settings across *both* mixes and the clean riff, because a change that helps one can hurt another (e.g. kick atoms + onset snap 0.15 was the best overall trade-off).
-- Real songs have no ground truth. Use `--analyze=… --stats` (register histogram, note-length distribution, share above C3) as the plausibility check. The reference file used so far is "Rachel Purcell – Keep Going" (in the user's Downloads, not in the repo).
+- Real songs without a reference tab have no ground truth. Use `--analyze=… --stats` (register histogram, note-length distribution, share above C3) as the plausibility check. The user's real test files are "Rachel Purcell – Keep Going" and Lake Street Dive "Hypotheticals" (in ~/Downloads, never in the repo).
+- **Separation:**
+  - The HTDemucs Core ML model (MIT, about 287 MB zip, pinned Hugging Face revision) is downloaded on first use into `~/Library/Application Support/Bass visualiser/Models`.
+  - Stems are cached per file in `…/Stems/<key>/` (about 125 MB per song; File › Clear Cached Stems).
+  - Tests never need the real model, because `StemModel` is a protocol and `RealWorldTests` uses a pass-through stub.
 - `PlaybackController` must tolerate no audio output device (CI), so check `hasOutputDevice` before touching the engine graph.
-- Third-party dependencies need explicit approval. The app currently has none.
+- Third-party dependencies need explicit approval. The app currently has no package dependencies. The HTDemucs model is a downloaded data file (MIT), not code.
 - Commit only when asked. Release by pushing a tag `vX.Y.Z`. The workflow builds, tests, packages and publishes the DMG.

@@ -68,6 +68,7 @@ public enum TabPDFRenderer {
         let smallFont = CTFontCreateUIFontForLanguage(.system, 7.5, nil)!
         let clefFont = CTFontCreateUIFontForLanguage(.emphasizedSystem, 10.5, nil)!
         let timeSignatureFont = CTFontCreateUIFontForLanguage(.emphasizedSystem, 17, nil)!
+        let chordFont = CTFontCreateUIFontForLanguage(.emphasizedSystem, 9, nil)!
         var fretFont: CTFont { CTFontCreateUIFontForLanguage(.emphasizedSystem, style.fretFontSize, nil)! }
 
         let black = CGColor(gray: 0, alpha: 1)
@@ -166,12 +167,23 @@ public enum TabPDFRenderer {
 
                 // Bars.
                 var barX = x0 + leading
+                var chordLabelEnd = -CGFloat.infinity
                 for (barIndex, measure) in line.enumerated() {
                     let width = naturalWidth(measure) * scale
                     if measure.number > 0 {
                         drawText("\(measure.number)", font: smallFont, color: grey, at: CGPoint(x: barX + 2, y: y + 7), align: .left)
                     }
                     let inner = width - 2 * style.barPadding
+                    // Chord symbols above the bar, at their position, never overprinting.
+                    for chord in document.chords(in: measure, includeCurrent: barIndex == 0) {
+                        let cx = max(barX + style.barPadding + CGFloat(chord.step) / CGFloat(document.stepsPerBar) * inner, chordLabelEnd + 4)
+                        let line = makeLine(chord.name, font: chordFont, color: black)
+                        let labelWidth = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+                        guard cx + labelWidth <= x0 + contentWidth else { continue }
+                        context.textPosition = CGPoint(x: cx, y: y + 17)
+                        CTLineDraw(line, context)
+                        chordLabelEnd = cx + labelWidth
+                    }
                     for event in measure.events {
                         let ex = barX + style.barPadding + CGFloat(event.step) / CGFloat(document.stepsPerBar) * inner + 4
                         let ey = y - CGFloat(document.tuning.stringCount - 1 - event.string) * style.lineSpacing

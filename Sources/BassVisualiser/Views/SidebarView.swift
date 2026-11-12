@@ -29,6 +29,30 @@ struct SidebarView: View {
                             .font(.caption)
                     }
                 }
+                Toggle("Separate bass (AI)", isOn: $model.settings.separateBass)
+                    .help("Splits the song into stems with HTDemucs and analyses the isolated bass and drums: far cleaner notes and tempo on full mixes")
+                if model.settings.separateBass && !model.separationModelInstalled {
+                    if let progress = model.modelDownloadProgress {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: progress)
+                            Text("Downloading separation model… \(Int(progress * 100))%")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button("Download Separation Model (287 MB)") { model.installSeparationModel() }
+                            Text("One-time download of HTDemucs (MIT licence). Until then the full mix is analysed.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Toggle("Detect chords", isOn: $model.settings.detectChords)
+                    .help("Chordino-style chord detection: labels the tab and guides which bass notes are likely")
+                Toggle("Fix sub-octave doubling", isOn: Binding(
+                    get: { model.settings.tracker.subOctaveThreshold != nil },
+                    set: { model.settings.tracker.subOctaveThreshold = $0 ? -20 : nil }
+                ))
+                .help("Many mixes double the bass with a sine an octave lower; this keeps notes in the octave the bass actually plays")
                 LabeledContent("Low-pass") {
                     Stepper(value: $model.settings.lowPassCutoff, in: 150...800, step: 10) {
                         Text("\(Int(model.settings.lowPassCutoff)) Hz").monospacedDigit()
@@ -52,7 +76,7 @@ struct SidebarView: View {
                 .help("Removes short, weak notes such as kick-drum thumps and bleed. 0 keeps everything.")
                 Toggle("Ignore kick drums", isOn: $model.settings.salience.drumAtoms)
                     .help("Models kick drums separately so they aren't mistaken for low notes")
-                if let analysis = model.analysis, analysis.settings != model.settings {
+                if model.settingsNeedReanalysis {
                     Label("Settings changed: re-analyse to apply", systemImage: "arrow.clockwise")
                         .font(.caption)
                         .foregroundStyle(.orange)
@@ -68,6 +92,15 @@ struct SidebarView: View {
                 } message: {
                     Text("Your manual note corrections for this file will be replaced by a fresh detection. You can undo this afterwards.")
                 }
+            }
+
+            Section("Tab") {
+                Picker("Fingering", selection: Binding(get: { model.fingeringStyle }, set: { model.fingeringStyle = $0 })) {
+                    ForEach(FingeringStyle.allCases) { style in
+                        Text(style.title).tag(style)
+                    }
+                }
+                .help("Where notes go on the neck. Notes you placed yourself (blue) are kept.")
             }
 
             Section("Display") {

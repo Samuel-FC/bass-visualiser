@@ -116,7 +116,11 @@ struct AppModelEditingTests {
             model.endInteractiveEdit("Draw Note")
             let note = try #require(model.notes.first { $0.id == id })
             #expect(note.start < note.end)
-            #expect(note.position == FretPosition(string: 3, fret: 2))
+            let position = try #require(note.position)
+            #expect(model.tuning.midi(at: position) == 45)
+            // Default style prefers the E/A strings; with "Lowest frets" it goes to the G string.
+            model.fingeringStyle = .lowestFrets
+            #expect(model.notes.first { $0.id == id }?.position == FretPosition(string: 3, fret: 2))
         }
     }
 

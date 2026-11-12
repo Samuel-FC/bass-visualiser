@@ -41,21 +41,59 @@ enum HeadlessCLI {
         if let cutoff = value("--cutoff").flatMap(Double.init) { settings.lowPassCutoff = cutoff }
         if let sensitivity = value("--sensitivity").flatMap(Double.init) { settings.tracker.sensitivity = sensitivity }
 
+        if flag("--no-separate") { settings.separateBass = false }
+        if flag("--no-chords") { settings.detectChords = false }
+        if let style = value("--fingering") {
+            switch style {
+            case "lowest": settings.fingering = .lowestFrets
+            case "position": settings.fingering = .position
+            default: settings.fingering = .thickStrings
+            }
+        }
+        let separation = SeparationService()
+
         do {
+            if flag("--separate"), !separation.isModelInstalled {
+                print("installing separation model (\(separation.modelInfo.byteCount / 1_000_000) MB)…")
+                let semaphore = DispatchSemaphore(value: 0)
+                let box = ErrorBox()
+                Task.detached {
+                    do {
+                        try await separation.installModel { fraction in
+                            FileHandle.standardError.write(Data(String(format: "\rdownload %3.0f%%", fraction * 100).utf8))
+                        }
+                    } catch {
+                        box.error = error
+                    }
+                    semaphore.signal()
+                }
+                semaphore.wait()
+                FileHandle.standardError.write(Data("\n".utf8))
+                if let error = box.error { throw error }
+            }
             let started = Date()
-            let result = try AnalysisPipeline.analyze(url: url, settings: settings)
+            let result = try AnalysisPipeline.analyze(url: url, settings: settings, separation: separation) { progress in
+                if flag("--verbose") {
+                    FileHandle.standardError.write(Data(String(format: "\r%3.0f%% %@          ", progress.fraction * 100, progress.stage).utf8))
+                }
+            }
             let elapsed = Date().timeIntervalSince(started)
             let title = url.deletingPathExtension().lastPathComponent
-            let document = TabDocument.make(title: title, notes: result.notes, grid: result.grid, tuning: .standardBass)
+            let document = TabDocument.make(title: title, notes: result.notes, grid: result.grid, tuning: .standardBass, chords: result.chords)
 
             print("file:      \(url.lastPathComponent)")
             print(String(format: "duration:  %.2f s (analysed in %.2f s)", result.duration, elapsed))
+            print("source:    \(result.stems == nil ? "full mix" : "separated bass stem (HTDemucs)")")
             if let tempo = result.tempo {
                 print(String(format: "tempo:     %.2f BPM (confidence %.2f), downbeat %.3f s", tempo.bpm, tempo.confidence, result.grid.downbeat))
             }
             print("notes:     \(result.notes.count) in \(document.measures.count) bars")
 
             if flag("--stats") {
+                if let tuning = result.tuning {
+                    print(String(format: "tuning:    %+.1f cents (A = %.1f Hz, consistency %.2f)", tuning.cents, tuning.referenceA, tuning.consistency))
+                }
+                print("chords:    \(ChordLabel.forDisplay(result.chords, minimumDuration: result.grid.secondsPerBeat).count) changes")
                 printStats(result.notes)
             }
 
@@ -74,6 +112,21 @@ enum HeadlessCLI {
                 try TabPDFRenderer.write(document, to: URL(fileURLWithPath: pdf), style: style)
                 print("pdf:       \(pdf)")
             }
+            if let referencePath = value("--compare-tab") {
+                let text = try String(contentsOfFile: (referencePath as NSString).expandingTildeInPath, encoding: .utf8)
+                let reference = TabParser.parse(text)
+                let comparison = TabComparison.compareAllPhases(
+                    notes: result.notes, grid: result.grid, tuning: .standardBass,
+                    reference: reference, riff: TabParser.phrase(in: text)
+                )
+                print("")
+                print("compared with \(URL(fileURLWithPath: referencePath).lastPathComponent) (\(reference.count) reference bars):")
+                print(comparison.asIs.description.split(separator: "\n").map { "  " + $0 }.joined(separator: "\n"))
+                if comparison.shiftInEighths != 0 {
+                    print("  with bar 1 moved \(comparison.shiftInEighths) eighth(s) later (best alignment):")
+                    print(comparison.best.description.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n"))
+                }
+            }
             if flag("--ascii") {
                 print("")
                 print(ASCIITabRenderer.render(document))
@@ -84,4 +137,8 @@ enum HeadlessCLI {
             exit(1)
         }
     }
+}
+
+private final class ErrorBox: @unchecked Sendable {
+    var error: Error?
 }

@@ -10,11 +10,14 @@ public enum Quantizer {
         public var length: Int
     }
 
-    public static func quantize(_ notes: [Note], grid: TempoGrid) -> [Item] {
+    /// - Parameter stepsPerSlot: 1 snaps to 16ths, 2 to 8ths (steps are still counted in 16ths).
+    public static func quantize(_ notes: [Note], grid: TempoGrid, stepsPerSlot: Int = 1) -> [Item] {
+        let unit = Double(max(1, stepsPerSlot))
+        func snap(_ time: Double) -> Int { Int((grid.sixteenth(at: time) / unit).rounded()) * Int(unit) }
         var items: [Item] = []
         for note in notes.sorted(by: { $0.start < $1.start }) {
-            let step = grid.nearestSixteenth(to: note.start)
-            let end = max(step + 1, grid.nearestSixteenth(to: note.end))
+            let step = snap(note.start)
+            let end = max(step + Int(unit), snap(note.end))
             let item = Item(note: note, step: step, length: end - step)
             if let last = items.last, last.step == step {
                 // Two notes on the same 16th: keep the stronger one.

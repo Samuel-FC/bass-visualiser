@@ -96,7 +96,13 @@ struct TimelineGutter: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .frame(height: Theme.rulerHeight)
                 .background(Color(nsColor: .windowBackgroundColor))
-            PitchAxis(geometry: geometry)
+            Text("chords")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(height: Theme.chordLaneHeight)
+                .background(Color(nsColor: .windowBackgroundColor))
+            PitchAxis(geometry: geometry, chroma: model.heatmapMode == .bassChroma)
                 .frame(height: geometry.heatmapHeight)
             Divider()
             StringLabels(tuning: model.tuning)
@@ -107,10 +113,26 @@ struct TimelineGutter: View {
 
 private struct PitchAxis: View {
     let geometry: TimelineGeometry
+    var chroma = false
 
     var body: some View {
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(nsColor: .windowBackgroundColor)))
+            if chroma {
+                // 12 pitch-class rows, C at the bottom.
+                let row = size.height / 12
+                for pc in 0..<12 {
+                    let centre = size.height - (CGFloat(pc) + 0.5) * row
+                    if !Pitch.isNatural(midi: pc) {
+                        context.fill(Path(CGRect(x: size.width * 0.55, y: centre - row / 2, width: size.width * 0.45, height: row)), with: .color(.primary.opacity(0.08)))
+                    }
+                    context.draw(
+                        Text(Pitch.pitchClassName(midi: pc)).font(.system(size: min(11, row * 0.6), weight: .semibold)).foregroundStyle(.secondary),
+                        at: CGPoint(x: size.width - 6, y: centre), anchor: .trailing
+                    )
+                }
+                return
+            }
             let rowHeight = geometry.rowHeight
             for midi in geometry.lowMidi...geometry.highMidi {
                 let centre = geometry.y(midi: Double(midi))

@@ -75,6 +75,15 @@ final class PlaybackController {
         seek(to: 0)
     }
 
+    /// Swaps the audio (e.g. mix ↔ bass stem) keeping the position and play state.
+    func replaceSource(url: URL) throws {
+        let time = liveTime()
+        let wasPlaying = isPlaying
+        try load(url: url)
+        seek(to: time)
+        if wasPlaying { play() }
+    }
+
     func unload() {
         stop()
         file = nil

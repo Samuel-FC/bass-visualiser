@@ -15,7 +15,7 @@ public enum TempoEstimator {
     public static func estimate(
         _ envelope: OnsetEnvelope,
         range: ClosedRange<Double> = 60...200,
-        preferredBPM: Double = 115
+        preferredBPM: Double = 120
     ) -> TempoEstimate? {
         let fr = envelope.frameRate
         let x = envelope.values
@@ -40,15 +40,31 @@ public enum TempoEstimator {
             return Double(acf[i]) * (1 - f) + Double(acf[i + 1]) * f
         }
 
-        // Coarse: comb-filtered ACF × tempo prior.
+        // Tatum: the fastest strong pulse (typically the 8th-note hi-hat). With a steady subdivision the
+        // ACF is high at *every* multiple of it, so 2, 3 or 4 tatums per beat look alike; meter then
+        // decides (duple far more likely than ternary in popular music).
+        let tatum = Self.tatum(acf: acf, frameRate: fr)
+
+        // Coarse: comb-filtered ACF × tempo prior (× meter weight when a tatum is known).
         var best = (bpm: range.lowerBound, score: -Double.infinity)
         var bpm = range.lowerBound
         while bpm <= range.upperBound {
             let period = 60 / bpm * fr
+            var meterWeight = 1.0
+            if let tatum {
+                let ratio = period / tatum
+                let nearest = ratio.rounded()
+                let isMultiple = abs(ratio - nearest) / nearest < 0.03
+                switch (isMultiple, Int(nearest)) {
+                case (true, 2), (true, 4): meterWeight = 1.0
+                case (true, 3), (true, 6): meterWeight = 0.55
+                default: meterWeight = 0.3
+                }
+            }
             var score = 0.0
             for m in 1...4 { score += acfAt(period * Double(m)) / Double(m) }
-            let prior = exp(-0.5 * pow(log2(bpm / preferredBPM) / 0.9, 2))
-            score *= prior
+            let prior = exp(-0.5 * pow(log2(bpm / preferredBPM) / 1.0, 2))
+            score *= prior * meterWeight
             if score > best.score { best = (bpm, score) }
             bpm += 0.5
         }
@@ -85,5 +101,23 @@ public enum TempoEstimator {
             beatOffset: fine.phase / fr,
             confidence: fine.score / max(Double(mean), 1e-6)
         )
+    }
+
+    /// Period (in frames) of the fastest strong pulse between 80 and 310 ms, if there is one:
+    /// the first ACF peak reaching half of the strongest peak up to 2 s.
+    static func tatum(acf: [Float], frameRate fr: Double) -> Double? {
+        let lo = max(2, Int(0.08 * fr)), hi = min(acf.count - 2, Int(0.31 * fr))
+        let far = min(acf.count - 2, Int(2.0 * fr))
+        guard hi > lo, far > lo else { return nil }
+        let strongest = acf[lo...far].max() ?? 0
+        guard strongest > 0 else { return nil }
+        for lag in lo...hi where acf[lag] >= acf[lag - 1] && acf[lag] >= acf[lag + 1] && acf[lag] >= 0.5 * strongest {
+            // Parabolic refinement of the peak position.
+            let a = Double(acf[lag - 1]), b = Double(acf[lag]), c = Double(acf[lag + 1])
+            let denominator = a - 2 * b + c
+            let offset = denominator != 0 ? 0.5 * (a - c) / denominator : 0
+            return Double(lag) + max(-0.5, min(0.5, offset))
+        }
+        return nil
     }
 }

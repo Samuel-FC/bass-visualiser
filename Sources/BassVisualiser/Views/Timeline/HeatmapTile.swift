@@ -32,17 +32,18 @@ struct HeatmapTile: View {
         let image = model.heatmapImage
         let hop = model.heatmapHop
         let smooth = model.heatmapMode == .spectrum
+        let chroma = model.heatmapMode == .bassChroma
 
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Theme.heatmapBackground))
             if let image {
                 drawHeatmap(image, hop: hop, smooth: smooth, context: context, size: size, range: range, tileX: frame.x)
             }
-            drawPitchLines(context: context, size: size)
+            drawPitchLines(context: context, size: size, chroma: chroma)
             if showGrid {
                 drawGrid(context: context, size: size, range: range, tileX: frame.x, grid: grid)
             }
-            drawNotes(context: context, notes: notes, tileX: frame.x, selectedID: selectedID)
+            drawNotes(context: context, size: size, notes: notes, tileX: frame.x, selectedID: selectedID, chroma: chroma)
         }
         .contentShape(Rectangle())
         .gesture(
@@ -58,7 +59,8 @@ struct HeatmapTile: View {
     // MARK: - Interaction
 
     private func hitTest(_ point: CGPoint, tileX: CGFloat) -> (Note, DragKind)? {
-        guard model.showNotes else { return nil }
+        // Editing works on the pitch views; the chroma view folds octaves, so it's read-only.
+        guard model.showNotes, model.heatmapMode != .bassChroma else { return nil }
         let x = tileX + point.x
         let time = geometry.time(atX: x)
         let slack = geometry.time(atX: 4)
@@ -123,7 +125,7 @@ struct HeatmapTile: View {
     private func beginDrag(at point: CGPoint, tileX: CGFloat) -> DragState {
         let time = geometry.time(atX: tileX + point.x)
         let midi = Int(geometry.midi(atY: point.y).rounded())
-        let wantsDraw = model.tool == .draw || NSEvent.modifierFlags.contains(.option)
+        let wantsDraw = (model.tool == .draw || NSEvent.modifierFlags.contains(.option)) && model.heatmapMode != .bassChroma
 
         if !wantsDraw, let (note, kind) = hitTest(point, tileX: tileX) {
             model.select(note.id)
@@ -181,7 +183,14 @@ struct HeatmapTile: View {
         context.draw(Image(decorative: slice, scale: 1).interpolation(smooth ? .medium : .none), in: rect)
     }
 
-    private func drawPitchLines(context: GraphicsContext, size: CGSize) {
+    private func drawPitchLines(context: GraphicsContext, size: CGSize, chroma: Bool) {
+        if chroma {
+            for pc in 0...12 {
+                let y = size.height - CGFloat(pc) * size.height / 12
+                context.fill(Path(CGRect(x: 0, y: y - 0.25, width: size.width, height: 0.5)), with: .color(pc % 12 == 0 ? Theme.octaveLine : Theme.semitoneLine))
+            }
+            return
+        }
         for midi in geometry.lowMidi...(geometry.highMidi + 1) {
             let y = geometry.y(midi: Double(midi) - 0.5)
             let isOctave = midi % 12 == 4 // boundary below each E (the range spans E1…E4)
@@ -207,12 +216,16 @@ struct HeatmapTile: View {
         }
     }
 
-    private func drawNotes(context: GraphicsContext, notes: [Note], tileX: CGFloat, selectedID: Note.ID?) {
-        let height = max(geometry.rowHeight * 0.8, 3)
+    private func drawNotes(context: GraphicsContext, size: CGSize, notes: [Note], tileX: CGFloat, selectedID: Note.ID?, chroma: Bool) {
+        let row = chroma ? size.height / 12 : geometry.rowHeight
+        let height = max(row * (chroma ? 0.5 : 0.8), 3)
         for note in notes {
+            let centreY = chroma
+                ? size.height - (CGFloat(((note.midi % 12) + 12) % 12) + 0.5) * row
+                : geometry.y(midi: Double(note.midi))
             let rect = CGRect(
                 x: geometry.x(note.start) - tileX,
-                y: geometry.y(midi: Double(note.midi)) - height / 2,
+                y: centreY - height / 2,
                 width: max(geometry.x(note.end) - geometry.x(note.start), 2),
                 height: height
             )

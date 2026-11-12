@@ -18,7 +18,9 @@ let package = Package(
             linkerSettings: [
                 .linkedFramework("Accelerate"),
                 .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreML"),
                 .linkedFramework("CoreText"),
+                .linkedFramework("CryptoKit"),
             ]
         ),
         // SwiftUI application shell.

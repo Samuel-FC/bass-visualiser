@@ -18,7 +18,7 @@ struct TimelinePanel: View {
 
     var body: some View {
         GeometryReader { outer in
-            let heatmapHeight = max(outer.size.height - Theme.rulerHeight - Theme.tabHeight - 1, 120)
+            let heatmapHeight = max(outer.size.height - Theme.rulerHeight - Theme.chordLaneHeight - Theme.tabHeight - 1, 120)
             let geometry = TimelineGeometry(
                 pixelsPerSecond: model.pixelsPerSecond,
                 duration: model.playback.duration,
@@ -179,6 +179,8 @@ private struct TileColumn: View {
         VStack(spacing: 0) {
             TimeRulerTile(index: index, geometry: geometry)
                 .frame(height: Theme.rulerHeight)
+            ChordLaneTile(index: index, geometry: geometry)
+                .frame(height: Theme.chordLaneHeight)
             HeatmapTile(index: index, geometry: geometry)
                 .frame(height: geometry.heatmapHeight)
             Divider()
@@ -204,7 +206,7 @@ private struct PlayheadOverlay: View {
                 .shadow(color: Theme.playhead.opacity(0.6), radius: 3)
                 .offset(x: x - 0.75)
         }
-        .frame(height: Theme.rulerHeight + geometry.heatmapHeight + 1 + Theme.tabHeight)
+        .frame(height: Theme.rulerHeight + Theme.chordLaneHeight + geometry.heatmapHeight + 1 + Theme.tabHeight)
         .allowsHitTesting(false)
     }
 }

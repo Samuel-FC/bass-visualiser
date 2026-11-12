@@ -27,22 +27,46 @@ public struct TabDocument: Sendable {
     public var tuning: Tuning
     public var grid: TempoGrid
     public var measures: [TabMeasure]
+    /// Grid resolution of the written tab: 1 = 16th notes, 2 = 8th notes.
+    public var stepsPerSlot: Int
+    /// Chord symbols to print above the bars, if known.
+    public var chords: [ChordLabel]
 
     public var stepsPerBar: Int { grid.sixteenthsPerBar }
+    public var slotsPerBar: Int { stepsPerBar / max(1, stepsPerSlot) }
 
-    public init(title: String, tuning: Tuning, grid: TempoGrid, measures: [TabMeasure]) {
+    public init(title: String, tuning: Tuning, grid: TempoGrid, measures: [TabMeasure], stepsPerSlot: Int = 1, chords: [ChordLabel] = []) {
         self.title = title
         self.tuning = tuning
         self.grid = grid
         self.measures = measures
+        self.stepsPerSlot = stepsPerSlot
+        self.chords = chords
+    }
+
+    public enum Resolution: String, Sendable, Codable, CaseIterable {
+        /// 8ths when (almost) nothing needs a 16th, like most published bass tabs.
+        case automatic, eighths, sixteenths
     }
 
     /// Builds bars from notes that have a fret position. Empty bars between notes are kept.
-    public static func make(title: String, notes: [Note], grid: TempoGrid, tuning: Tuning) -> TabDocument {
-        let items = Quantizer.quantize(notes.filter { $0.position != nil }, grid: grid)
+    public static func make(
+        title: String, notes: [Note], grid: TempoGrid, tuning: Tuning,
+        resolution: Resolution = .automatic, chords: [ChordLabel] = []
+    ) -> TabDocument {
+        let playable = notes.filter { $0.position != nil }
+        var stepsPerSlot = resolution == .eighths ? 2 : 1
+        var items = Quantizer.quantize(playable, grid: grid, stepsPerSlot: stepsPerSlot)
+        if resolution == .automatic, !items.isEmpty {
+            let offBeat = items.filter { $0.step % 2 != 0 }.count
+            if Double(offBeat) / Double(items.count) < 0.12 {
+                stepsPerSlot = 2
+                items = Quantizer.quantize(playable, grid: grid, stepsPerSlot: 2)
+            }
+        }
         let perBar = grid.sixteenthsPerBar
         guard let first = items.first, let last = items.last else {
-            return TabDocument(title: title, tuning: tuning, grid: grid, measures: [])
+            return TabDocument(title: title, tuning: tuning, grid: grid, measures: [], stepsPerSlot: stepsPerSlot, chords: chords)
         }
         func bar(of step: Int) -> Int { Int(floor(Double(step) / Double(perBar))) }
 
@@ -60,7 +84,36 @@ public struct TabDocument: Sendable {
                 midi: item.note.midi
             ))
         }
-        return TabDocument(title: title, tuning: tuning, grid: grid, measures: measures)
+        return TabDocument(title: title, tuning: tuning, grid: grid, measures: measures, stepsPerSlot: stepsPerSlot, chords: chords)
+    }
+
+    /// Chords to print over the tab: flickers shorter than a beat are dropped (they're analysis noise,
+    /// not something a player reads) and repeats merged.
+    public var displayChords: [ChordLabel] {
+        ChordLabel.forDisplay(chords, minimumDuration: grid.secondsPerBeat)
+    }
+
+    /// Chord changes inside a bar, with their 16th position. `includeCurrent` also returns the chord
+    /// already sounding at the bar line (used at the start of each printed line, for orientation).
+    public func chords(in measure: TabMeasure, includeCurrent: Bool = false) -> [(step: Int, name: String)] {
+        let display = displayChords
+        let barStart = grid.time(ofBar: measure.index)
+        let barEnd = barStart + grid.secondsPerBar
+        var result: [(Int, String)] = []
+        var previous: String? = display.last(where: { $0.start <= barStart + 1e-6 && $0.end > barStart })?.name
+        if let starting = display.first(where: { abs($0.start - barStart) <= 1e-6 }) {
+            result.append((0, starting.name)) // a change exactly on the bar line
+            previous = starting.name
+        } else if includeCurrent, let previous {
+            result.append((0, previous))
+        }
+        for chord in display where chord.start > barStart + 1e-6 && chord.start < barEnd - 1e-6 {
+            guard chord.name != previous else { continue }
+            let step = min(stepsPerBar - 1, max(0, Int(((chord.start - barStart) / grid.secondsPerSixteenth).rounded())))
+            result.append((step, chord.name))
+            previous = chord.name
+        }
+        return result
     }
 
     /// Subtitle such as "Standard (E A D G) · ♩ = 112 · 4/4".
