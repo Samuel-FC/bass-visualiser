@@ -58,6 +58,15 @@ final class AppModel {
     // MARK: Musical grid & transcription
     var grid = TempoGrid() { didSet { if grid != oldValue { transcriptDidChange() } } }
     var tuning = Tuning.standardBass
+    /// Semitones the song is moved from the recording: audio, notes, chords, heatmap and tab all follow.
+    /// `notes` are always written in this key. Change it with `setTransposition` (one undo step).
+    var transposition = 0 {
+        didSet {
+            guard transposition != oldValue else { return }
+            playback.pitchCents = Float(transposition * 100)
+            if heatmapMode == .bassChroma { rebuildHeatmap() }
+        }
+    }
     var notes: [Note] = []
     var selectedNoteID: Note.ID?
     @ObservationIgnored private var tapTimes: [Date] = []
@@ -169,6 +178,8 @@ final class AppModel {
         notes = []
         selectedNoteID = nil
         grid = TempoGrid()
+        // The song's key is known before the analysis finishes, so playback is right from the start.
+        transposition = transcriptStore.load(for: url)?.transposition ?? 0
         analysis = nil
         heatmapImage = nil
         isTranscriptEdited = false
@@ -245,25 +256,32 @@ final class AppModel {
         defer { isApplyingAnalysis = false }
         analysis = result
         selectedNoteID = nil
+        let fingering = FretAssigner(tuning: tuning, style: settings.fingering)
         if restoringSavedEdits, let url = audioURL, let saved = transcriptStore.load(for: url) {
-            notes = FretAssigner(tuning: tuning, style: settings.fingering).assign(saved.notes)
+            // Saved notes are written in the saved key; follow a transposition changed during the analysis.
+            notes = fingering.assign(Transposition.retarget(saved.notes, from: saved.transposition, to: transposition, tuning: tuning))
             grid = saved.grid
             isTranscriptEdited = true
             restoredSavedEdits = saved.savedAt
+            if saved.transposition != transposition { saveTranscriptNow() }
         } else {
             if let url = audioURL, isTranscriptEdited { transcriptStore.remove(for: url) }
-            notes = result.notes
+            notes = transposition == 0
+                ? result.notes
+                : fingering.assign(Transposition.retarget(result.notes, from: 0, to: transposition, tuning: tuning))
             grid = result.grid
-            isTranscriptEdited = false
             restoredSavedEdits = nil
             undoManager.removeAllActions()
             undoRevision += 1
+            // A transposed song stays in its key: saving it is what remembers the key for next time.
+            isTranscriptEdited = transposition != 0
+            saveTranscriptNow()
         }
         rebuildHeatmap()
         analysisState = .done
     }
 
-    private func rebuildHeatmap() {
+    func rebuildHeatmap() {
         guard let analysis else {
             heatmapImage = nil
             return
@@ -271,7 +289,7 @@ final class AppModel {
         let spectrogram: PitchSpectrogram = switch heatmapMode {
         case .spectrum: analysis.spectrogram
         case .salience: analysis.salience
-        case .bassChroma: Self.bassChroma(of: analysis.salience)
+        case .bassChroma: Self.bassChroma(of: analysis.salience, transposedBy: transposition)
         }
         let reference = spectrogram.quantile(0.995)
         heatmapHop = spectrogram.hopDuration
@@ -283,12 +301,13 @@ final class AppModel {
         )
     }
 
-    /// Folds note salience (one bin per semitone) into 12 pitch classes, C at the bottom.
-    static func bassChroma(of salience: PitchSpectrogram) -> PitchSpectrogram {
+    /// Folds note salience (one bin per semitone) into 12 pitch classes, C at the bottom, moved up
+    /// `semitones` (the pitch views shift their image instead; chroma rows wrap around).
+    static func bassChroma(of salience: PitchSpectrogram, transposedBy semitones: Int = 0) -> PitchSpectrogram {
         var values = [Float](repeating: 0, count: salience.frameCount * 12)
         for frame in 0..<salience.frameCount {
             for bin in 0..<salience.binCount {
-                let pc = ((Int(salience.binMidi[bin].rounded()) % 12) + 12) % 12
+                let pc = (((Int(salience.binMidi[bin].rounded()) + semitones) % 12) + 12) % 12
                 values[frame * 12 + pc] += salience.values[frame * salience.binCount + bin]
             }
         }
@@ -306,9 +325,15 @@ final class AppModel {
 
     var stems: StemFiles? { analysis?.stems }
 
+    /// Detected chords in the current key.
+    var chords: [ChordLabel] {
+        let detected = analysis?.chords ?? []
+        return transposition == 0 ? detected : detected.map { $0.transposed(by: transposition) }
+    }
+
     /// Chords as shown in the chord lane (flickers under a beat dropped).
     var displayChords: [ChordLabel] {
-        ChordLabel.forDisplay(analysis?.chords ?? [], minimumDuration: grid.secondsPerBeat)
+        ChordLabel.forDisplay(chords, minimumDuration: grid.secondsPerBeat)
     }
 
     var playbackSource: PlaybackSource = .mix {

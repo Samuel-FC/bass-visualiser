@@ -22,11 +22,13 @@ Always run Swift through `scripts/swiftw` (the Makefile does). Don't call `swift
 ### Headless analysis (no UI)
 `BassVisualiser --analyze=/abs/path/song.mp3 [--pdf=out.pdf] [--ascii] [--stats] [--notes-csv=notes.csv] [--compare-tab=ref.tab]`
 `[--separate | --no-separate] [--no-chords] [--fingering=lowest|position|thick] [--cutoff=350] [--sensitivity=0.5] [--letter] [--verbose]`
+`[--transpose=-2]`
 runs the whole pipeline, prints a summary and exits (`Support/HeadlessCLI.swift`).
 - `--analyze='https://youtu.be/…'` downloads the link with yt-dlp first, into `--download-dir=<path>` or the download folder from Settings. Quote URLs in zsh (`?` globs).
 - `--separate` downloads the HTDemucs model if it's missing. Separation is used whenever the model is installed, unless `--no-separate`.
 - `--compare-tab` prints the scorecard against a reference ASCII tab (see below).
 - `--stats` adds tuning, the chord count, a register histogram and the note-length distribution.
+- `--transpose=<semitones>` writes the CSV, PDF and ASCII tab (and chords) in another key and prints how many notes moved an octave. `--compare-tab` and `--stats` still use the detected key.
 
 Use the release binary (`.build/arm64-apple-macosx/release/BassVisualiser` after `scripts/swiftw build -c release --product BassVisualiser`). Debug DSP is about 20× slower.
 
@@ -48,7 +50,7 @@ The app has developer launch flags (`Sources/BassVisualiser/Support/DebugSnapsho
 ```
 "dist/Bass visualiser.app/Contents/MacOS/BassVisualiser" --open=/abs/path/song.wav \
     --play-at=6.0 --snapshot-delay=1 --window-size=1400x900 --snapshot=/tmp/shot.png \
-    [--play] [--select-note=8] [--select-at=47] [--zoom=200] [--heatmap=notes|chroma] [--source=bass] [--tool=draw]
+    [--play] [--select-note=8] [--select-at=47] [--zoom=200] [--heatmap=notes|chroma] [--source=bass] [--tool=draw] [--transpose=-2]
 ```
 `--open=` also takes an http(s) link (downloaded into the configured folder first; the snapshot waits for it).
 Sheets and the Settings scene aren't part of the main window, so `--snapshot-panel=settings|url|update` renders the Settings pane,
@@ -85,13 +87,14 @@ Sources/BassCore/        Pure logic. Foundation, Accelerate, AVFoundation, CoreM
   Harmony/               ChordLabel, ChordEstimator (Chordino-style chroma → templates → Viterbi; downbeat from changes)
   Transcription/         Note model, NoteTracker (Viterbi + onset-interval voting + sub-octave check), AnalysisPipeline
   Tab/                   Tuning, TempoGrid, FretAssigner (fingering styles), Quantizer, TabLayout (8th/16th grid, chords),
+                         Transposition (song key changes with octave folding, ChordLabel.transposed),
                          TabParser + TabComparison (scoring against published tabs)
   Export/                TabPDFRenderer (Core Graphics PDF + Core Text, chord symbols), ASCIITabRenderer
 Sources/BassVisualiser/  SwiftUI app shell
   AppModel.swift         @Observable @MainActor central state (file, analysis, heatmap, grid, notes, zoom)
-  AppModel+Editing.swift note edits (snapshot undo via UndoManager), autosave, copy-as-text, PDF export
+  AppModel+Editing.swift note edits (snapshot undo via UndoManager), song transposition, autosave, copy-as-text, PDF export
   AppModel+Download.swift download preferences (UserDefaults), tool status, URL download → open(url:), yt-dlp install/update
-  Playback/              AVAudioEngine: player → time-pitch (speed) → low-pass EQ (bass solo) → mixer
+  Playback/              AVAudioEngine: player → time-pitch (speed + transposition) → low-pass EQ (bass solo) → mixer
   Views/Timeline/        ruler + chord lane + heatmap (Spectrum / Notes / Chroma) + tab as tiles in one ScrollView
   Rendering/             Theme (colours, heatmap colour scale), heatmap CGImage builder
   Views/NoteInspector    selected-note bar (pitch, string/fret choices, lock, audition, delete)
@@ -113,6 +116,18 @@ packaging/               Info.plist, entitlements, AppIcon.icns
 - `TempoGrid.bpm` counts beats of `beatUnit` per minute. The finest grid is the 16th note.
 - New DSP or transcription code gets a Swift Testing test driven by a synthetic signal with a known answer (sine, harmonic tone, click track, plucked line).
 - Note edits go through `AppModel.editNotes(_:_:)`, or `beginInteractiveEdit` / `updateNote` / `endInteractiveEdit` for drags. That makes each user action exactly one undo step and re-fingers the unlocked notes. Never mutate `notes` directly from views.
+- **Transposition** (Key − / + in the transport bar, ⌥⌘↑ / ⌥⌘↓, ⌥⌘0 = original key, range ±12):
+  - `AppModel.transposition` is semitones from the recording. `notes` are always written in that key (what the player plays), so views,
+    tab and export need no special cases. Change it only with `setTransposition` / `transposeSong(by:)`: one undo step that swaps notes
+    and key together (every undo snapshot carries the key it was taken in).
+  - `Transposition.retarget` moves notes between keys. A note that would leave `playableRange` (below the low E, above E4) is written an
+    octave up/down and `Note.octaveShift` records it, so going back to 0 restores every note exactly. Locked fingerings keep their string
+    when the shifted fret exists.
+  - Derived from the analysis at display time: `AppModel.chords` (transposed labels), the Spectrum/Notes heatmap (image drawn
+    `transposition` rows higher in `HeatmapTile`) and the Chroma image (rebuilt with rotated pitch classes). Audio: `PlaybackController.pitchCents`.
+  - The key is saved per song in `SavedTranscript.transposition` (a transposed song always keeps a saved transcript; it's read in `open`
+    so playback is right before the analysis finishes). Re-analysis and Revert to Detected Notes keep the key.
+  - `Note.octaveShift` and `SavedTranscript.transposition` decode as optional, so transcripts saved by older builds still load.
 - **Pipeline order:**
   0. `MediaDownloader` (only for web links: yt-dlp → audio file in the download folder, then opened like any file)
   1. `AudioLoader`

@@ -6,16 +6,19 @@ public struct SavedTranscript: Codable, Sendable {
     public var notes: [Note]
     public var grid: TempoGrid
     public var settings: AnalysisSettings
+    /// Semitones the song was transposed when saved; `notes` are written in that key.
+    public var transposition: Int
     public var savedAt: Date
 
-    public init(notes: [Note], grid: TempoGrid, settings: AnalysisSettings, savedAt: Date = Date()) {
+    public init(notes: [Note], grid: TempoGrid, settings: AnalysisSettings, transposition: Int = 0, savedAt: Date = Date()) {
         self.notes = notes
         self.grid = grid
         self.settings = settings
+        self.transposition = transposition
         self.savedAt = savedAt
     }
 
-    private enum CodingKeys: String, CodingKey { case version, notes, grid, settings, savedAt }
+    private enum CodingKeys: String, CodingKey { case version, notes, grid, settings, transposition, savedAt }
 
     /// Notes and grid are required; analysis settings evolve between versions, so a transcript saved
     /// by an older build still loads (with default settings) instead of being silently dropped.
@@ -25,6 +28,7 @@ public struct SavedTranscript: Codable, Sendable {
         notes = try container.decode([Note].self, forKey: .notes)
         grid = try container.decode(TempoGrid.self, forKey: .grid)
         settings = (try? container.decode(AnalysisSettings.self, forKey: .settings)) ?? AnalysisSettings()
+        transposition = (try? container.decode(Int.self, forKey: .transposition)) ?? 0
         savedAt = (try? container.decode(Date.self, forKey: .savedAt)) ?? Date()
     }
 }

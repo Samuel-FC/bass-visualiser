@@ -1,7 +1,7 @@
 import AVFoundation
 import Observation
 
-/// Audio playback: PlayerNode → TimePitch (speed, pitch preserved) → low-pass EQ ("bass solo") → main mixer.
+/// Audio playback: PlayerNode → TimePitch (speed and transposition) → low-pass EQ ("bass solo") → main mixer.
 ///
 /// `currentTime` is refreshed ~30×/s while playing (for readouts / auto-scroll). Views that need
 /// a smooth cursor should call `liveTime()` from inside a `TimelineView(.animation)`.
@@ -18,6 +18,11 @@ final class PlaybackController {
     /// Playback speed, 0.25…1.5. Pitch is preserved.
     var rate: Float = 1 {
         didSet { timePitch.rate = rate }
+    }
+
+    /// Pitch shift in cents (±2400), independent of the speed. Used to transpose the song.
+    var pitchCents: Float = 0 {
+        didSet { timePitch.pitch = pitchCents }
     }
 
     /// Low-pass the monitored signal so the bass stands out.

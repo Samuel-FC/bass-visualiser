@@ -4,7 +4,7 @@ import Foundation
 /// Command-line mode (no UI), for scripting and verification:
 ///
 ///     BassVisualiser --analyze=/path/song.wav [--pdf=out.pdf] [--ascii] [--notes-csv=notes.csv]
-///                    [--cutoff=350] [--sensitivity=0.5] [--letter]
+///                    [--cutoff=350] [--sensitivity=0.5] [--letter] [--transpose=-2]
 ///     BassVisualiser --analyze=https://youtu.be/… [--download-dir=/path] …
 ///
 /// Runs the full pipeline, prints a summary and exits before any window is created. A web link is
@@ -81,7 +81,16 @@ enum HeadlessCLI {
             }
             let elapsed = Date().timeIntervalSince(started)
             let title = url.deletingPathExtension().lastPathComponent
-            let document = TabDocument.make(title: title, notes: result.notes, grid: result.grid, tuning: .standardBass, chords: result.chords)
+            // `--transpose=<semitones>` writes the CSV, PDF and ASCII tab in another key.
+            let transposition = value("--transpose").flatMap(Int.init).map {
+                min(max($0, Transposition.range.lowerBound), Transposition.range.upperBound)
+            } ?? 0
+            let notes = transposition == 0 ? result.notes : FretAssigner(tuning: .standardBass, style: settings.fingering)
+                .assign(Transposition.retarget(result.notes, from: 0, to: transposition, tuning: .standardBass))
+            let document = TabDocument.make(
+                title: title, notes: notes, grid: result.grid, tuning: .standardBass,
+                chords: result.chords.map { $0.transposed(by: transposition) }, transposition: transposition
+            )
 
             print("file:      \(url.lastPathComponent)")
             print(String(format: "duration:  %.2f s (analysed in %.2f s)", result.duration, elapsed))
@@ -90,6 +99,10 @@ enum HeadlessCLI {
                 print(String(format: "tempo:     %.2f BPM (confidence %.2f), downbeat %.3f s", tempo.bpm, tempo.confidence, result.grid.downbeat))
             }
             print("notes:     \(result.notes.count) in \(document.measures.count) bars")
+            if let transposed = Transposition.description(transposition) {
+                let moved = notes.filter { $0.octaveShift != 0 }.count
+                print("key:       \(transposed) (\(moved) note\(moved == 1 ? "" : "s") moved an octave to stay on the bass)")
+            }
 
             if flag("--stats") {
                 if let tuning = result.tuning {
@@ -101,7 +114,7 @@ enum HeadlessCLI {
 
             if let csv = value("--notes-csv") {
                 var lines = ["start,end,midi,name,string,fret,confidence,velocity"]
-                for note in result.notes {
+                for note in notes {
                     let string = note.position.map { String($0.string) } ?? ""
                     let fret = note.position.map { String($0.fret) } ?? ""
                     lines.append(String(format: "%.4f,%.4f,%d,%@,%@,%@,%.2f,%.2f", note.start, note.end, note.midi, Pitch.name(midi: note.midi, ascii: true), string, fret, note.confidence, note.velocity))

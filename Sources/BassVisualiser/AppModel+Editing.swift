@@ -26,28 +26,56 @@ extension AppModel {
         commitEdit(actionName, previous: before)
     }
 
-    private func commitEdit(_ actionName: String, previous: [Note]) {
+    /// Re-fingers the notes and registers one undo step back to `previous` (notes and the key they were in).
+    private func commitEdit(_ actionName: String, previous: [Note], previousTransposition: Int? = nil) {
+        let previousTransposition = previousTransposition ?? transposition
         notes = FretAssigner(tuning: tuning, style: settings.fingering).assign(notes)
-        guard notes != previous else { return }
-        registerUndo(actionName, previous: previous)
+        guard notes != previous || transposition != previousTransposition else { return }
+        registerUndo(actionName, previous: previous, previousTransposition: previousTransposition)
         transcriptDidChange()
     }
 
-    private func registerUndo(_ actionName: String, previous: [Note]) {
+    /// Undo swaps notes and transposition together: snapshots are written in the key of their time, and
+    /// the undo stack restores them in order.
+    private func registerUndo(_ actionName: String, previous: [Note], previousTransposition: Int) {
         undoManager.registerUndo(withTarget: self) { model in
             MainActor.assumeIsolated {
                 let current = model.notes
+                let currentTransposition = model.transposition
                 model.notes = previous
+                model.transposition = previousTransposition
                 if let id = model.selectedNoteID, !previous.contains(where: { $0.id == id }) {
                     model.selectedNoteID = nil
                 }
-                model.registerUndo(actionName, previous: current)
+                model.registerUndo(actionName, previous: current, previousTransposition: currentTransposition)
                 model.transcriptDidChange()
             }
         }
         undoManager.setActionName(actionName)
         undoRevision += 1
     }
+
+    // MARK: - Transposing the song
+
+    /// Moves the whole song (audio, notes, chords, heatmap, tab) up or down by `semitones`.
+    func transposeSong(by semitones: Int) {
+        setTransposition(transposition + semitones)
+    }
+
+    /// Puts the song `semitones` away from the recording's key (clamped to `Transposition.range`) as one undo
+    /// step. Notes that would fall off the bass move by an octave; going back restores them exactly.
+    func setTransposition(_ semitones: Int) {
+        let target = min(max(semitones, Transposition.range.lowerBound), Transposition.range.upperBound)
+        guard target != transposition else { return }
+        let before = notes
+        let beforeTransposition = transposition
+        notes = Transposition.retarget(notes, from: transposition, to: target, tuning: tuning)
+        transposition = target
+        commitEdit(target == 0 ? "Original Key" : "Transpose", previous: before, previousTransposition: beforeTransposition)
+    }
+
+    var canTransposeUp: Bool { hasAudio && transposition < Transposition.range.upperBound }
+    var canTransposeDown: Bool { hasAudio && transposition > Transposition.range.lowerBound }
 
     func undo() {
         undoManager.undo()
@@ -188,15 +216,18 @@ extension AppModel {
         playback.playRange(note.start, note.end + 0.05)
     }
 
+    /// Back to the detected notes and grid, in the current key (the transposition is kept).
     func revertToDetected() {
         guard let analysis else { return }
-        let detected = analysis.notes
+        let detected = Transposition.retarget(analysis.notes, from: 0, to: transposition, tuning: tuning)
         editNotes("Revert to Detected Notes") { $0 = detected }
         grid = analysis.grid
         selectedNoteID = nil
+        restoredSavedEdits = nil
+        // A transposed song keeps a saved transcript: that's what remembers its key.
+        guard transposition == 0 else { return }
         if let url = audioURL { transcriptStore.remove(for: url) }
         isTranscriptEdited = false
-        restoredSavedEdits = nil
     }
 
     // MARK: - Autosave
@@ -214,7 +245,7 @@ extension AppModel {
 
     func saveTranscriptNow() {
         guard isTranscriptEdited, let url = audioURL else { return }
-        let transcript = SavedTranscript(notes: notes, grid: grid, settings: settings)
+        let transcript = SavedTranscript(notes: notes, grid: grid, settings: settings, transposition: transposition)
         do {
             try transcriptStore.save(transcript, for: url)
         } catch {
@@ -225,7 +256,7 @@ extension AppModel {
     // MARK: - Export & clipboard
 
     func makeTabDocument() -> TabDocument {
-        TabDocument.make(title: title, notes: notes, grid: grid, tuning: tuning, chords: analysis?.chords ?? [])
+        TabDocument.make(title: title, notes: notes, grid: grid, tuning: tuning, chords: chords, transposition: transposition)
     }
 
     func copyTabAsText() {

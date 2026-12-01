@@ -33,11 +33,13 @@ struct HeatmapTile: View {
         let hop = model.heatmapHop
         let smooth = model.heatmapMode == .spectrum
         let chroma = model.heatmapMode == .bassChroma
+        // The chroma image is rebuilt in the new key; the pitch views move their image instead.
+        let pitchShift = chroma ? 0 : model.transposition
 
         Canvas { context, size in
             context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Theme.heatmapBackground))
             if let image {
-                drawHeatmap(image, hop: hop, smooth: smooth, context: context, size: size, range: range, tileX: frame.x)
+                drawHeatmap(image, hop: hop, smooth: smooth, semitones: pitchShift, context: context, size: size, range: range, tileX: frame.x)
             }
             drawPitchLines(context: context, size: size, chroma: chroma)
             if showGrid {
@@ -170,8 +172,10 @@ struct HeatmapTile: View {
 
     // MARK: - Drawing
 
-    /// Draws the image columns covering this tile. Column c spans [(c − ½)·hop, (c + ½)·hop].
-    private func drawHeatmap(_ image: CGImage, hop: Double, smooth: Bool, context: GraphicsContext, size: CGSize, range: ClosedRange<Double>, tileX: CGFloat) {
+    /// Draws the image columns covering this tile. Column c spans [(c − ½)·hop, (c + ½)·hop]. A transposed
+    /// song draws the image `semitones` rows higher, so the energy sits under the transposed notes (the rows
+    /// moved past the edge are clipped; the uncovered ones stay dark).
+    private func drawHeatmap(_ image: CGImage, hop: Double, smooth: Bool, semitones: Int, context: GraphicsContext, size: CGSize, range: ClosedRange<Double>, tileX: CGFloat) {
         let first = max(0, Int(floor(range.lowerBound / hop - 0.5)) - 1)
         let last = min(image.width - 1, Int(ceil(range.upperBound / hop + 0.5)) + 1)
         guard last >= first,
@@ -179,7 +183,9 @@ struct HeatmapTile: View {
         else { return }
         let x0 = geometry.x((Double(first) - 0.5) * hop) - tileX
         let x1 = geometry.x((Double(last) + 0.5) * hop) - tileX
-        let rect = CGRect(x: x0, y: 0, width: x1 - x0, height: size.height)
+        let rect = CGRect(x: x0, y: -CGFloat(semitones) * geometry.rowHeight, width: x1 - x0, height: size.height)
+        var context = context
+        context.clip(to: Path(CGRect(origin: .zero, size: size)))
         context.draw(Image(decorative: slice, scale: 1).interpolation(smooth ? .medium : .none), in: rect)
     }
 

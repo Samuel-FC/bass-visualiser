@@ -7,7 +7,7 @@ import SwiftUI
 /// `--play-at=<seconds>` seeks the playhead, `--play` starts playback,
 /// `--snapshot-delay=<seconds>` waits longer (e.g. for analysis), `--window-size=<w>x<h>` resizes,
 /// `--select-note=<index>`, `--select-at=<seconds>`, `--tool=draw`, `--zoom=<px per s>`,
-/// `--heatmap=notes|chroma`, `--source=bass` set up the view.
+/// `--heatmap=notes|chroma`, `--source=bass`, `--transpose=<semitones>` set up the view.
 /// `--snapshot-panel=settings|url|update` renders the Settings pane, the YouTube URL sheet or the update sheet in a
 /// window of its own instead; `--url-text=<text>`, `--download-state=running|failed` and `--simulate-missing-tools`
 /// set up the URL sheet, `--update-state=available|downloading|installing|uptodate|manual|failed` the update sheet,
@@ -78,6 +78,7 @@ enum DebugSnapshot {
                 model.select(note.id)
             }
             if value(after: "--source") == "bass" { model.playbackSource = .bass }
+            if let semitones = value(after: "--transpose").flatMap(Int.init) { model.setTransposition(semitones) }
             if shouldPlay {
                 model.playback.play()
             }

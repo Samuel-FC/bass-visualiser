@@ -44,6 +44,7 @@ struct TransportBar: View {
             Text(TimeFormat.clock(playback.duration))
                 .font(.system(.body, design: .monospaced))
                 .foregroundStyle(.secondary)
+                .fixedSize()
 
             Divider().frame(height: 22)
 
@@ -55,7 +56,7 @@ struct TransportBar: View {
                     in: Double(PlaybackController.rateRange.lowerBound)...Double(PlaybackController.rateRange.upperBound),
                     step: 0.05
                 )
-                .frame(width: 110)
+                .frame(minWidth: 60, idealWidth: 110, maxWidth: 110)
                 .controlSize(.small)
                 .help("Playback speed (pitch is preserved)")
                 Text("\(Int((playback.rate * 100).rounded()))%")
@@ -64,6 +65,8 @@ struct TransportBar: View {
                     .onTapGesture(count: 2) { playback.rate = 1 }
                     .help("Double-click to reset to 100%")
             }
+
+            TransposeControl()
 
             if model.stems != nil {
                 Picker("Play", selection: Bindable(model).playbackSource) {
@@ -99,6 +102,43 @@ struct TransportBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+}
+
+/// − / + buttons that transpose the whole song a semitone at a time (audio, notes, chords and tab).
+private struct TransposeControl: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Text("Key")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.trailing, 2)
+            Button { model.transposeSong(by: -1) } label: {
+                Image(systemName: "minus")
+                    .frame(width: 16, height: 16)
+            }
+            .disabled(!model.canTransposeDown)
+            .help("Transpose the song down a semitone (⌥⌘↓)")
+            Text(Transposition.label(model.transposition))
+                .font(.callout.monospacedDigit().weight(model.transposition == 0 ? .regular : .semibold))
+                .foregroundStyle(model.transposition == 0 ? Color.secondary : Color.accentColor)
+                .frame(width: 28)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { model.setTransposition(0) }
+                .help(model.transposition == 0
+                    ? "Original key. Use − and + to transpose the audio, notes, chords and tab."
+                    : "\(Transposition.description(model.transposition) ?? ""). Double-click to go back to the original key (⌥⌘0).")
+            Button { model.transposeSong(by: 1) } label: {
+                Image(systemName: "plus")
+                    .frame(width: 16, height: 16)
+            }
+            .disabled(!model.canTransposeUp)
+            .help("Transpose the song up a semitone (⌥⌘↑)")
+        }
+        .buttonStyle(.borderless)
+        .fixedSize()
     }
 }
 

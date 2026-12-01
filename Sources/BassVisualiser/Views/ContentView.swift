@@ -37,7 +37,7 @@ struct ContentView: View {
             }
         }
         .navigationTitle(model.title)
-        .navigationSubtitle(model.hasAudio ? model.tuning.name : "")
+        .navigationSubtitle(subtitle)
         .toolbar { toolbarContent }
         .dropDestination(for: URL.self) { urls, _ in
             model.handleDrop(urls)
@@ -59,6 +59,14 @@ struct ContentView: View {
         } message: { message in
             Text(message)
         }
+    }
+
+    /// "Standard (E A D G)", plus "· Transposed +2 semitones" when the song is transposed.
+    private var subtitle: String {
+        guard model.hasAudio else { return "" }
+        return [model.tuning.name, Transposition.description(model.transposition)]
+            .compactMap { $0 }
+            .joined(separator: " · ")
     }
 
     @ToolbarContentBuilder

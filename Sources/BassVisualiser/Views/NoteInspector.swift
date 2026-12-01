@@ -16,6 +16,14 @@ struct NoteInspectorBar: View {
                         .frame(minWidth: 44)
                     Button { model.transposeSelected(by: 1) } label: { Image(systemName: "chevron.up") }
                         .help("Up a semitone (⌥↑)")
+                    if note.octaveShift != 0 {
+                        Text(note.octaveShift > 0 ? "8va" : "8vb")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .help(note.octaveShift > 0
+                                ? "Written an octave higher: transposed, this note would be below the low E string."
+                                : "Written an octave lower: transposed, this note would be above the bass range.")
+                    }
                 }
                 .buttonStyle(.borderless)
 

@@ -31,17 +31,23 @@ public struct TabDocument: Sendable {
     public var stepsPerSlot: Int
     /// Chord symbols to print above the bars, if known.
     public var chords: [ChordLabel]
+    /// Semitones the song was transposed from the recording (shown in the subtitle).
+    public var transposition: Int
 
     public var stepsPerBar: Int { grid.sixteenthsPerBar }
     public var slotsPerBar: Int { stepsPerBar / max(1, stepsPerSlot) }
 
-    public init(title: String, tuning: Tuning, grid: TempoGrid, measures: [TabMeasure], stepsPerSlot: Int = 1, chords: [ChordLabel] = []) {
+    public init(
+        title: String, tuning: Tuning, grid: TempoGrid, measures: [TabMeasure], stepsPerSlot: Int = 1,
+        chords: [ChordLabel] = [], transposition: Int = 0
+    ) {
         self.title = title
         self.tuning = tuning
         self.grid = grid
         self.measures = measures
         self.stepsPerSlot = stepsPerSlot
         self.chords = chords
+        self.transposition = transposition
     }
 
     public enum Resolution: String, Sendable, Codable, CaseIterable {
@@ -52,7 +58,7 @@ public struct TabDocument: Sendable {
     /// Builds bars from notes that have a fret position. Empty bars between notes are kept.
     public static func make(
         title: String, notes: [Note], grid: TempoGrid, tuning: Tuning,
-        resolution: Resolution = .automatic, chords: [ChordLabel] = []
+        resolution: Resolution = .automatic, chords: [ChordLabel] = [], transposition: Int = 0
     ) -> TabDocument {
         let playable = notes.filter { $0.position != nil }
         var stepsPerSlot = resolution == .eighths ? 2 : 1
@@ -66,7 +72,10 @@ public struct TabDocument: Sendable {
         }
         let perBar = grid.sixteenthsPerBar
         guard let first = items.first, let last = items.last else {
-            return TabDocument(title: title, tuning: tuning, grid: grid, measures: [], stepsPerSlot: stepsPerSlot, chords: chords)
+            return TabDocument(
+                title: title, tuning: tuning, grid: grid, measures: [], stepsPerSlot: stepsPerSlot,
+                chords: chords, transposition: transposition
+            )
         }
         func bar(of step: Int) -> Int { Int(floor(Double(step) / Double(perBar))) }
 
@@ -84,7 +93,10 @@ public struct TabDocument: Sendable {
                 midi: item.note.midi
             ))
         }
-        return TabDocument(title: title, tuning: tuning, grid: grid, measures: measures, stepsPerSlot: stepsPerSlot, chords: chords)
+        return TabDocument(
+            title: title, tuning: tuning, grid: grid, measures: measures, stepsPerSlot: stepsPerSlot,
+            chords: chords, transposition: transposition
+        )
     }
 
     /// Chords to print over the tab: flickers shorter than a beat are dropped (they're analysis noise,
@@ -116,11 +128,13 @@ public struct TabDocument: Sendable {
         return result
     }
 
-    /// Subtitle such as "Standard (E A D G) · ♩ = 112 · 4/4".
+    /// Subtitle such as "Standard (E A D G) · ♩ = 112 · 4/4", plus "· Transposed +2 semitones" when transposed.
     public var subtitle: String {
         let bpm = grid.bpm.rounded() == grid.bpm ? String(Int(grid.bpm)) : String(format: "%.1f", grid.bpm)
         let note = grid.beatUnit == 8 ? "♪" : "♩"
-        return "\(tuning.name) · \(note) = \(bpm) · \(grid.timeSignatureLabel)"
+        var text = "\(tuning.name) · \(note) = \(bpm) · \(grid.timeSignatureLabel)"
+        if let transposed = Transposition.description(transposition) { text += " · " + transposed }
+        return text
     }
 
     /// Splits bars into lines (systems): greedily fills `availableWidth` using each bar's natural width.

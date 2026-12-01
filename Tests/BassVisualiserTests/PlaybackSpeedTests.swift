@@ -71,3 +71,60 @@ struct PlaybackSpeedTests {
         #expect(abs(fast - 1.5) < 0.03, "150% plays at \(Int((fast * 100).rounded()))%")
     }
 }
+
+/// Renders the playback graph offline and checks the time-pitch unit transposes the audio by the
+/// requested cents, at normal and slowed-down speed.
+@Suite("Playback transposition")
+struct PlaybackPitchTests {
+    /// Dominant frequency of the rendered output, from zero crossings after the time-pitch latency.
+    static func renderedFrequency(of toneHz: Double, cents: Float, rate: Float = 1, fileRate: Double = 48_000) throws -> Double {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bassvis-pitch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("tone.wav")
+        let samples = (0..<Int(fileRate * 4)).map { Float(0.3 * sin(2 * Double.pi * toneHz * Double($0) / fileRate)) }
+        try AudioLoader.writeWAV(MonoAudio(samples: samples, sampleRate: fileRate), to: url)
+        let file = try AVAudioFile(forReading: url)
+
+        let outputRate = 44_100.0
+        let engine = AVAudioEngine()
+        let output = try #require(AVAudioFormat(standardFormatWithSampleRate: outputRate, channels: 2))
+        try engine.enableManualRenderingMode(.offline, format: output, maximumFrameCount: 4096)
+        let player = AVAudioPlayerNode()
+        let timePitch = AVAudioUnitTimePitch()
+        let eq = AVAudioUnitEQ(numberOfBands: 2)
+        [player, timePitch, eq].forEach(engine.attach)
+        eq.bypass = true
+        timePitch.rate = rate
+        timePitch.pitch = cents
+        PlaybackController.connectGraph(engine: engine, player: player, timePitch: timePitch, eq: eq, format: file.processingFormat)
+        player.scheduleFile(file, at: nil)
+        try engine.start()
+        player.play()
+
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 4096))
+        var rendered: [Float] = []
+        while rendered.count < Int(outputRate * 1.5) {
+            _ = try engine.renderOffline(4096, to: buffer)
+            let channel = try #require(buffer.floatChannelData?[0])
+            rendered.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+        }
+        engine.stop()
+        let measured = Array(rendered[Int(outputRate * 0.4)...])
+        var crossings = 0
+        for i in 1..<measured.count where measured[i - 1] < 0 && measured[i] >= 0 { crossings += 1 }
+        return Double(crossings) / (Double(measured.count) / outputRate)
+    }
+
+    @Test(arguments: [(Float(0), 1.0), (-200, 0.890899), (300, 1.189207), (1200, 2.0)])
+    func transposesTheAudio(cents: Float, ratio: Double) throws {
+        let frequency = try Self.renderedFrequency(of: 110, cents: cents)
+        let cents = 1200 * log2(frequency / (110 * ratio))
+        #expect(abs(cents) < 15, "rendered \(String(format: "%.1f", frequency)) Hz, \(String(format: "%.0f", cents)) cents off")
+    }
+
+    @Test func transposingWorksWhileSlowedDown() throws {
+        let frequency = try Self.renderedFrequency(of: 110, cents: -200, rate: 0.5)
+        #expect(abs(1200 * log2(frequency / (110 * 0.890899))) < 15, "rendered \(frequency) Hz")
+    }
+}

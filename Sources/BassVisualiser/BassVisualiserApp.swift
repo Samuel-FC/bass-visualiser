@@ -120,6 +120,16 @@ struct AppCommands: Commands {
                 set: { model.playback.bassSolo = $0 }
             ))
             .keyboardShortcut("b", modifiers: [.command, .shift])
+            Divider()
+            Button("Transpose Up a Semitone") { model.transposeSong(by: 1) }
+                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                .disabled(!model.canTransposeUp)
+            Button("Transpose Down a Semitone") { model.transposeSong(by: -1) }
+                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                .disabled(!model.canTransposeDown)
+            Button("Original Key") { model.setTransposition(0) }
+                .keyboardShortcut("0", modifiers: [.command, .option])
+                .disabled(model.transposition == 0)
         }
         CommandGroup(after: .toolbar) {
             Button("Zoom In") { model.zoom(by: 1.5) }
