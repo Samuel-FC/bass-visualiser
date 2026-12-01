@@ -105,11 +105,21 @@ jobs:
         run: |
           TAG="$GITHUB_REF_NAME"
           FILES=(dist/*.dmg dist/*.dmg.sha256)
-          if [[ -z "${NOTARY_APPLE_ID}" ]]; then
-            NOTES=$'This build is not notarized. On first launch, right-click the app and choose **Open**, or run:\n\n```\nxattr -dr com.apple.quarantine "/Applications/Bass visualiser.app"\n```'
-          else
-            NOTES="Signed and notarized universal build (Apple silicon + Intel), macOS 14 or later."
+          # The annotated tag's message body is the "What's new" text: shown on the release page and in
+          # the app's update prompt. actions/checkout flattens annotated tags, so fetch the tag object.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          WHATS_NEW="$(git tag -l --format='%(contents:body)' "$TAG" | sed '/-----BEGIN PGP SIGNATURE-----/,$d')"
+          if [[ -z "${WHATS_NEW//[[:space:]]/}" ]]; then
+            WHATS_NEW="$(git tag -l --format='%(contents:subject)' "$TAG")"
           fi
+          UPDATE_HINT="Already running Bass visualiser 0.2.0 or later? Use **Bass visualiser › Check for Updates…** to install this version."
+          if [[ -z "${NOTARY_APPLE_ID}" ]]; then
+            INSTALL=$'This build is not notarized. On first launch, right-click the app and choose **Open**, or run:\n\n```\nxattr -dr com.apple.quarantine "/Applications/Bass visualiser.app"\n```'
+          else
+            INSTALL="Signed and notarized universal build (Apple silicon + Intel), macOS 14 or later."
+          fi
+          # The in-app updater shows only what's above the marker (install notes are for this page).
+          NOTES="${WHATS_NEW}"$'\n\n<!-- install-notes -->\n'"${UPDATE_HINT}"$'\n\n'"${INSTALL}"
           PRERELEASE=()
           [[ "$TAG" == *-* ]] && PRERELEASE=(--prerelease)
           if gh release view "$TAG" >/dev/null 2>&1; then

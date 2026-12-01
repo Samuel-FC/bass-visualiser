@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         MainActor.assumeIsolated {
             DebugSnapshot.runIfRequested(model: AppModel.shared)
+            AppModel.shared.updater.checkOnLaunchIfDue()
         }
     }
 
@@ -62,6 +63,10 @@ struct AppCommands: Commands {
     let model: AppModel
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") { model.updater.checkForUpdates() }
+                .disabled(!model.updater.isAvailable)
+        }
         CommandGroup(replacing: .newItem) {
             Button("Open Audio File…") { model.presentOpenPanel() }
                 .keyboardShortcut("o")

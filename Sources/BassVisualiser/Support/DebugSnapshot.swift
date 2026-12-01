@@ -8,8 +8,12 @@ import SwiftUI
 /// `--snapshot-delay=<seconds>` waits longer (e.g. for analysis), `--window-size=<w>x<h>` resizes,
 /// `--select-note=<index>`, `--select-at=<seconds>`, `--tool=draw`, `--zoom=<px per s>`,
 /// `--heatmap=notes|chroma`, `--source=bass` set up the view.
-/// `--snapshot-panel=settings|url` renders the Settings pane or the YouTube URL sheet in a window of its own
-/// instead; `--url-text=<text>`, `--download-state=running|failed` and `--simulate-missing-tools` set up the sheet.
+/// `--snapshot-panel=settings|url|update` renders the Settings pane, the YouTube URL sheet or the update sheet in a
+/// window of its own instead; `--url-text=<text>`, `--download-state=running|failed` and `--simulate-missing-tools`
+/// set up the URL sheet, `--update-state=available|downloading|installing|uptodate|manual|failed` the update sheet,
+/// `--settings-tab=updates` the Settings tab.
+/// `--install-update` installs the latest release without asking or relaunching, then quits (end-to-end test of the
+/// updater on a scratch copy of the app).
 ///
 /// Flags are single `--key=value` tokens on purpose: AppKit pairs up `-key value` arguments and treats a
 /// leftover bare path as a file to open at launch, which suppresses the main window.
@@ -22,6 +26,10 @@ enum DebugSnapshot {
     }
 
     static func runIfRequested(model: AppModel) {
+        if ProcessInfo.processInfo.arguments.contains("--install-update") {
+            installUpdate(model.updater)
+            return
+        }
         if let path = value(after: "--open") {
             if MediaDownloader.isWebURL(path) {
                 model.downloadAndOpen(path)
@@ -89,6 +97,60 @@ enum DebugSnapshot {
         }
     }
 
+    private static func sampleUpdateState(_ name: String?) -> UpdateController.State {
+        let update = AvailableUpdate(
+            version: AppVersion("9.9.0")!,
+            title: "Bass visualiser 9.9.0",
+            notes: "## What's new\n- **Check for updates** from the app menu, or automatically once a day\n- Install and relaunch with one click\n- Settings › Updates",
+            pageURL: nil,
+            dmgURL: URL(string: "https://example.com/BassVisualiser-9.9.0.dmg")!,
+            checksumURL: nil,
+            size: 3_000_000
+        )
+        return switch name {
+        case "downloading": .downloading(update, fraction: 0.42)
+        case "installing": .installing(update)
+        case "uptodate": .upToDate
+        case "manual": .manualInstall(update, problem: UpdateInstaller.installProblem(for: URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/Bass visualiser.app")) ?? "")
+        case "failed": .failed("Couldn’t check for updates: The Internet connection appears to be offline.")
+        default: .available(update)
+        }
+    }
+
+    /// `--install-update`: check, then install the latest release without the sheet; never relaunches.
+    private static func installUpdate(_ updater: UpdateController) {
+        updater.relaunchAfterInstall = false
+        updater.terminate = {
+            print("update: installing, quitting so the swap can run")
+            exit(0)
+        }
+        Task { @MainActor in
+            await updater.check(userInitiated: false)
+            switch updater.state {
+            case .available(let update):
+                print("update: \(updater.currentVersion?.description ?? "?") → \(update.version)")
+                updater.install()
+                while true {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if case .failed(let message) = updater.state {
+                        FileHandle.standardError.write(Data("update: \(message)\n".utf8))
+                        exit(1)
+                    }
+                    if case .manualInstall(_, let problem) = updater.state {
+                        FileHandle.standardError.write(Data("update: manual install needed: \(problem)\n".utf8))
+                        exit(2)
+                    }
+                }
+            case .failed(let message):
+                FileHandle.standardError.write(Data("update: \(message)\n".utf8))
+                exit(1)
+            default:
+                print("update: already up to date (\(updater.currentVersion?.description ?? "not an app bundle"))")
+                exit(0)
+            }
+        }
+    }
+
     private static var mainWindow: NSWindow? {
         NSApp.windows.first { $0.contentView != nil && $0.frame.width > 300 && !($0 is NSPanel) }
     }
@@ -99,7 +161,11 @@ enum DebugSnapshot {
         let root: AnyView
         switch name {
         case "settings":
-            root = AnyView(SettingsView().environment(model))
+            let tab = SettingsView.Tab(rawValue: value(after: "--settings-tab") ?? "") ?? .downloads
+            root = AnyView(SettingsView(initialTab: tab).environment(model))
+        case "update":
+            model.updater.state = sampleUpdateState(value(after: "--update-state"))
+            root = AnyView(UpdateSheet().environment(model))
         default:
             if let text = value(after: "--url-text") { model.urlImportText = text }
             switch value(after: "--download-state") {

@@ -51,8 +51,11 @@ The app has developer launch flags (`Sources/BassVisualiser/Support/DebugSnapsho
     [--play] [--select-note=8] [--select-at=47] [--zoom=200] [--heatmap=notes|chroma] [--source=bass] [--tool=draw]
 ```
 `--open=` also takes an http(s) link (downloaded into the configured folder first; the snapshot waits for it).
-Sheets and the Settings scene aren't part of the main window, so `--snapshot-panel=settings|url` renders the Settings pane or
-the YouTube URL sheet in a window of its own (with `--url-text=…`, `--download-state=running|failed`, `--simulate-missing-tools`).
+Sheets and the Settings scene aren't part of the main window, so `--snapshot-panel=settings|url|update` renders the Settings pane,
+the YouTube URL sheet or the update sheet in a window of its own (with `--url-text=…`, `--download-state=running|failed`,
+`--simulate-missing-tools`, `--update-state=available|downloading|installing|uptodate|manual|failed`, `--settings-tab=updates`).
+`--install-update` checks GitHub, installs the latest release into the running bundle without asking or relaunching, then quits:
+the end-to-end test of the updater, on a scratch copy (`VERSION=0.1.9 ARCHS=arm64 DIST=<scratch> scripts/build_app.sh`).
 Use only `--key=value` tokens. AppKit treats a bare path argument as a file to open at launch, and then SwiftUI never creates the main window.
 Starting playback before the window exists also prevents it from appearing, which is why `--play` waits for the window.
 Synthetic test audio (`synth_bassline.*`, `long_bassline.wav` + `*_truth.csv` ground truth) lives in `TestAudio/` (gitignored).
@@ -75,6 +78,8 @@ Sources/BassCore/        Pure logic. Foundation, Accelerate, AVFoundation, CoreM
                          StemSeparator (Demucs-style chunking with overlap-add), StemCache, SeparationService
   Download/              ProcessRunner (async Process, line streaming, cancel = terminate), ToolLocator (yt-dlp/ffmpeg/deno),
                          MediaDownloader (yt-dlp → .m4a in a folder), YTDLPInstaller (managed standalone yt-dlp)
+  Update/                AppVersion (semver-ish compare), GitHubReleaseFeed (releases/latest → AvailableUpdate),
+                         UpdateInstaller (download + SHA-256, hdiutil mount, ditto to a hidden staging dir, validate, swap script)
   DSP/                   low-pass, decimation, constant-Q, NNLS harmonic salience, onsets (band-limited),
                          tempo (meter-aware tatum), TuningEstimator
   Harmony/               ChordLabel, ChordEstimator (Chordino-style chroma → templates → Viterbi; downbeat from changes)
@@ -92,7 +97,8 @@ Sources/BassVisualiser/  SwiftUI app shell
   Views/NoteInspector    selected-note bar (pitch, string/fret choices, lock, audition, delete)
   Views/URLImportSheet   "Open YouTube URL…" sheet (⇧⌘O, toolbar link button, empty state, sidebar, dropped web links)
   Views/SettingsView     Settings scene (⌘,): download folder, yt-dlp location/version/install/update, ffmpeg & deno status
-  Support/               DebugSnapshot (dev flags), HeadlessCLI (--analyze)
+  Views/UpdateSheet      update prompt (release notes, Install and Relaunch / Remind Me Later / Skip), progress, up to date, errors
+  Support/               DebugSnapshot (dev flags), HeadlessCLI (--analyze), UpdateController (model.updater: checks, install, prefs)
 Tests/BassCoreTests/     Swift Testing suites using synthetic signals (incl. end-to-end transcription accuracy)
 Tests/BassVisualiserTests/ AppModel editing/undo/autosave tests (@testable import of the executable target)
 scripts/                 swiftw, build_app.sh, build_dmg.sh, make_icon.(sh|swift)
@@ -153,7 +159,20 @@ packaging/               Info.plist, entitlements, AppIcon.icns
   - Preferences live in UserDefaults (`downloadFolderPath`, default `~/Music/Bass visualiser`; `ytDlpPath`). `AppModel` takes injected
     `UserDefaults` and a `ToolLocator` so tests never touch the real ones.
   - Tests never use the network or the real yt-dlp: they write a fake `yt-dlp` shell script that prints the `bv-…` lines (see `MediaDownloadTests`).
+- **In-app updates:**
+  - The repo is public, so `GitHubReleaseFeed` reads `api.github.com/repos/Samuel-FC/bass-visualiser/releases/latest` without a token and picks
+    the `BassVisualiser-<version>.dmg` + `.dmg.sha256` assets the release workflow publishes. Drafts and prereleases (`v1.0.0-beta.1`) are never offered.
+  - Checks: automatically on launch at most once a day (silent unless there's a newer, non-skipped version; never with dev flags), App menu ›
+    Check for Updates…, Settings › Updates › Check Now. Prefs in UserDefaults: `checkForUpdatesAutomatically`, `lastUpdateCheck`, `skippedUpdateVersion`.
+  - Install: download → verify the SHA-256 → mount read-only → `ditto` the app into `.bassvis-update-<uuid>/` next to the installed app (same
+    volume) → check bundle ID, version and `codesign --verify --deep --strict` → save edits → quit. A detached `/bin/sh` swap script
+    (`posix_spawn` with `POSIX_SPAWN_SETSID`, so it outlives the app) waits for the pid, renames old → hidden backup and new → in place
+    (restoring the backup on failure), then reopens the app. URLSession downloads carry no quarantine flag, so no Gatekeeper prompt.
+  - If the app can't replace itself (App Translocation, or its folder isn't writable) it opens the verified DMG in Finder instead.
+  - Updates are only enabled when running from an `.app` bundle (`swift run` and tests have no version to compare).
 - `PlaybackController` must tolerate no audio output device (CI), so check `hasOutputDevice` before touching the engine graph.
 - Third-party dependencies need explicit approval. The app currently has no package dependencies. The HTDemucs model is a downloaded data file (MIT), not code.
   yt-dlp (and optionally ffmpeg/deno) is an external tool the user installs, or that the app downloads on request (approved); it's never bundled.
-- Commit only when asked. Release by pushing a tag `vX.Y.Z`. The workflow builds, tests, packages and publishes the DMG.
+- Commit only when asked. Release by pushing an **annotated** tag `vX.Y.Z` whose message body is the release notes (`git tag -a v0.3.0 -F notes.txt`,
+  subject line first, then the "What's new" list). The workflow builds, tests, packages and publishes the DMG, and puts the tag message above an
+  `<!-- install-notes -->` marker in the release body: the in-app updater shows only what's above the marker.

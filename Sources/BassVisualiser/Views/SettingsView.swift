@@ -3,12 +3,94 @@ import SwiftUI
 
 /// App menu › Settings… (⌘,).
 struct SettingsView: View {
+    enum Tab: String {
+        case downloads
+        case updates
+    }
+
+    @State private var tab: Tab
+
+    init(initialTab: Tab = .downloads) {
+        _tab = State(initialValue: initialTab)
+    }
+
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             DownloadSettingsView()
+                .frame(width: 560, height: 660)
                 .tabItem { Label("Downloads", systemImage: "arrow.down.circle") }
+                .tag(Tab.downloads)
+            UpdateSettingsView()
+                .frame(width: 560, height: 330)
+                .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
+                .tag(Tab.updates)
         }
-        .frame(width: 560, height: 660)
+    }
+}
+
+private struct UpdateSettingsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        @Bindable var updater = model.updater
+        Form {
+            Section {
+                LabeledContent("Installed version") {
+                    if let version = updater.currentVersion {
+                        Text(updater.currentBuild.map { "\(version) (build \($0))" } ?? version.description)
+                            .textSelection(.enabled)
+                    } else {
+                        Text("Development build").foregroundStyle(.secondary)
+                    }
+                }
+                Toggle("Check for updates automatically", isOn: $updater.automaticallyChecks)
+                    .disabled(!updater.isAvailable)
+                LabeledContent("Last checked") {
+                    Text(updater.lastCheck?.formatted(date: .abbreviated, time: .shortened) ?? "Never")
+                }
+                HStack {
+                    Button("Check Now") {
+                        openWindow(id: "main")
+                        updater.checkForUpdates()
+                    }
+                    .disabled(!updater.isAvailable || updater.isBusy)
+                    Spacer()
+                    status
+                }
+            } header: {
+                Text("Updates")
+            } footer: {
+                Text("New versions come from the project’s GitHub releases. They’re downloaded, checked against the release’s SHA-256 and installed in place; the app then reopens.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        switch model.updater.state {
+        case .checking:
+            ProgressView().controlSize(.small)
+        case .upToDate:
+            Label("Up to date", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.secondary)
+        case .available(let update), .downloading(let update, _), .installing(let update), .manualInstall(let update, _):
+            Button("Version \(update.version.description) available…") {
+                openWindow(id: "main")
+                model.updater.showSheet = true
+            }
+            .buttonStyle(.link)
+        case .failed(let message):
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .lineLimit(2)
+        case .idle:
+            EmptyView()
+        }
     }
 }
 

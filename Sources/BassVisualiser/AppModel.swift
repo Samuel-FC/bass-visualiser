@@ -15,6 +15,9 @@ final class AppModel {
     // MARK: Playback
     let playback = PlaybackController()
 
+    // MARK: Updates
+    let updater: UpdateController
+
     // MARK: Analysis
     enum AnalysisState: Equatable {
         case idle
@@ -113,15 +116,19 @@ final class AppModel {
     init(
         transcriptStore: TranscriptStore = TranscriptStore(),
         defaults: UserDefaults = .standard,
-        toolLocator: ToolLocator = ToolLocator()
+        toolLocator: ToolLocator = ToolLocator(),
+        updater: UpdateController? = nil
     ) {
         self.transcriptStore = transcriptStore
         self.defaults = defaults
+        self.updater = updater ?? UpdateController(defaults: defaults)
         baseToolLocator = toolLocator
         downloadFolder = DownloadPreferences.folder(in: defaults)
         ytDlpOverride = DownloadPreferences.ytDlpOverride(in: defaults)
         separationModelInstalled = separation.isModelInstalled
         refreshTools()
+        // Installing an update quits the app: save pending note edits first.
+        self.updater.prepareForRelaunch = { [weak self] in self?.saveTranscriptNow() }
     }
 
     var title: String {

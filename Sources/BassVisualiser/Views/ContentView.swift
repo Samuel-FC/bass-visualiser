@@ -22,6 +22,11 @@ struct ContentView: View {
                 NoteInspectorBar()
                 TransportBar()
             }
+            // On the detail stack (not the split view) so it doesn't share a view with the URL sheet.
+            .sheet(isPresented: Bindable(model.updater).showSheet) {
+                UpdateSheet()
+                    .environment(model)
+            }
             .overlay {
                 if isDropTargeted {
                     RoundedRectangle(cornerRadius: 8)
