@@ -5,8 +5,10 @@ import Foundation
 ///
 ///     BassVisualiser --analyze=/path/song.wav [--pdf=out.pdf] [--ascii] [--notes-csv=notes.csv]
 ///                    [--cutoff=350] [--sensitivity=0.5] [--letter]
+///     BassVisualiser --analyze=https://youtu.be/… [--download-dir=/path] …
 ///
-/// Runs the full pipeline, prints a summary and exits before any window is created.
+/// Runs the full pipeline, prints a summary and exits before any window is created. A web link is
+/// downloaded with yt-dlp first, into `--download-dir` or the download folder from Settings.
 enum HeadlessCLI {
     static func value(_ flag: String) -> String? {
         let prefix = flag + "="
@@ -36,7 +38,6 @@ enum HeadlessCLI {
 
     static func runIfRequested() {
         guard let path = value("--analyze") else { return }
-        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         var settings = AnalysisSettings()
         if let cutoff = value("--cutoff").flatMap(Double.init) { settings.lowPassCutoff = cutoff }
         if let sensitivity = value("--sensitivity").flatMap(Double.init) { settings.tracker.sensitivity = sensitivity }
@@ -53,6 +54,7 @@ enum HeadlessCLI {
         let separation = SeparationService()
 
         do {
+            let url = try resolveInput(path)
             if flag("--separate"), !separation.isModelInstalled {
                 print("installing separation model (\(separation.modelInfo.byteCount / 1_000_000) MB)…")
                 let semaphore = DispatchSemaphore(value: 0)
@@ -139,6 +141,45 @@ enum HeadlessCLI {
     }
 }
 
+extension HeadlessCLI {
+    /// A local path, or an http(s) link that is downloaded first.
+    static func resolveInput(_ argument: String) throws -> URL {
+        guard MediaDownloader.isWebURL(argument), let link = MediaDownloader.normalizedURL(argument) else {
+            return URL(fileURLWithPath: (argument as NSString).expandingTildeInPath)
+        }
+        let defaults = UserDefaults.standard
+        let folder = value("--download-dir").map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
+            ?? DownloadPreferences.folder(in: defaults)
+        var locator = ToolLocator()
+        if let override = DownloadPreferences.ytDlpOverride(in: defaults) { locator.overrides[.ytDlp] = override }
+        guard let downloader = MediaDownloader(locator: locator) else { throw MediaDownloadError.toolMissing }
+        print("download:  \(link.absoluteString) → \(folder.path)")
+        let semaphore = DispatchSemaphore(value: 0)
+        let box = ResultBox()
+        Task.detached {
+            do {
+                box.file = try await downloader.download(link, to: folder) { progress in
+                    let line = "\r" + progress.summary.padding(toLength: 40, withPad: " ", startingAt: 0)
+                    FileHandle.standardError.write(Data(line.utf8))
+                }
+            } catch {
+                box.error = error
+            }
+            semaphore.signal()
+        }
+        semaphore.wait()
+        FileHandle.standardError.write(Data("\n".utf8))
+        if let error = box.error { throw error }
+        guard let file = box.file else { throw MediaDownloadError.noOutputFile }
+        return file
+    }
+}
+
 private final class ErrorBox: @unchecked Sendable {
+    var error: Error?
+}
+
+private final class ResultBox: @unchecked Sendable {
+    var file: URL?
     var error: Error?
 }

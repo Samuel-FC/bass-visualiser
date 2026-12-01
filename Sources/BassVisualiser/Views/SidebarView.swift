@@ -16,6 +16,7 @@ struct SidebarView: View {
                     Text("No file loaded").foregroundStyle(.secondary)
                 }
                 Button("Open Audio File…") { model.presentOpenPanel() }
+                Button("Open YouTube URL…") { model.presentURLImport() }
             }
 
             Section("Analysis") {

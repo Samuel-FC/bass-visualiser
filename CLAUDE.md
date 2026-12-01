@@ -1,6 +1,6 @@
 # CLAUDE.md — Bass visualiser
 
-Native macOS app (Swift 6 / SwiftUI, macOS 14+) that loads an audio file, shows a log-frequency
+Native macOS app (Swift 6 / SwiftUI, macOS 14+) that loads an audio file (or downloads one from a YouTube link with yt-dlp), shows a log-frequency
 pitch heatmap of the bass range (E1–E4, MIDI 28–64), auto-transcribes the bassline, turns it into
 4-string bass tab (E1 A1 D2 G2) and exports a printable PDF. It replaces the old Sonic Visualiser +
 NNLS-Chroma workflow.
@@ -10,7 +10,7 @@ NNLS-Chroma workflow.
 | Task | Command |
 |---|---|
 | Debug build | `make build` |
-| Unit + app tests (Swift Testing) | `make test` (BassCoreTests: DSP/tab/export, BassVisualiserTests: AppModel editing/undo/autosave) |
+| Unit + app tests (Swift Testing) | `make test` (BassCoreTests: DSP/tab/export/downloads, BassVisualiserTests: AppModel editing/undo/autosave/downloads). `BV_NETWORK_TESTS=1 scripts/swiftw test --filter MediaDownload` also installs the real yt-dlp and downloads a 19 s public video |
 | Build + launch a native debug .app | `make run` |
 | Universal release .app → `dist/` | `make app` |
 | Universal .app + .dmg → `dist/` | `make dmg` (needs `brew install create-dmg`; falls back to hdiutil) |
@@ -23,6 +23,7 @@ Always run Swift through `scripts/swiftw` (the Makefile does). Don't call `swift
 `BassVisualiser --analyze=/abs/path/song.mp3 [--pdf=out.pdf] [--ascii] [--stats] [--notes-csv=notes.csv] [--compare-tab=ref.tab]`
 `[--separate | --no-separate] [--no-chords] [--fingering=lowest|position|thick] [--cutoff=350] [--sensitivity=0.5] [--letter] [--verbose]`
 runs the whole pipeline, prints a summary and exits (`Support/HeadlessCLI.swift`).
+- `--analyze='https://youtu.be/…'` downloads the link with yt-dlp first, into `--download-dir=<path>` or the download folder from Settings. Quote URLs in zsh (`?` globs).
 - `--separate` downloads the HTDemucs model if it's missing. Separation is used whenever the model is installed, unless `--no-separate`.
 - `--compare-tab` prints the scorecard against a reference ASCII tab (see below).
 - `--stats` adds tuning, the chord count, a register histogram and the note-length distribution.
@@ -49,6 +50,9 @@ The app has developer launch flags (`Sources/BassVisualiser/Support/DebugSnapsho
     --play-at=6.0 --snapshot-delay=1 --window-size=1400x900 --snapshot=/tmp/shot.png \
     [--play] [--select-note=8] [--select-at=47] [--zoom=200] [--heatmap=notes|chroma] [--source=bass] [--tool=draw]
 ```
+`--open=` also takes an http(s) link (downloaded into the configured folder first; the snapshot waits for it).
+Sheets and the Settings scene aren't part of the main window, so `--snapshot-panel=settings|url` renders the Settings pane or
+the YouTube URL sheet in a window of its own (with `--url-text=…`, `--download-state=running|failed`, `--simulate-missing-tools`).
 Use only `--key=value` tokens. AppKit treats a bare path argument as a file to open at launch, and then SwiftUI never creates the main window.
 Starting playback before the window exists also prevents it from appearing, which is why `--play` waits for the window.
 Synthetic test audio (`synth_bassline.*`, `long_bassline.wav` + `*_truth.csv` ground truth) lives in `TestAudio/` (gitignored).
@@ -69,6 +73,8 @@ Sources/BassCore/        Pure logic. Foundation, Accelerate, AVFoundation, CoreM
   Audio/                 AudioLoader (mono, or stereo resampled via AVAudioConverter; WAV writing)
   Separation/            HTDemucs Core ML: ModelStore (pinned HF download, SHA-256, ditto unzip, compile),
                          StemSeparator (Demucs-style chunking with overlap-add), StemCache, SeparationService
+  Download/              ProcessRunner (async Process, line streaming, cancel = terminate), ToolLocator (yt-dlp/ffmpeg/deno),
+                         MediaDownloader (yt-dlp → .m4a in a folder), YTDLPInstaller (managed standalone yt-dlp)
   DSP/                   low-pass, decimation, constant-Q, NNLS harmonic salience, onsets (band-limited),
                          tempo (meter-aware tatum), TuningEstimator
   Harmony/               ChordLabel, ChordEstimator (Chordino-style chroma → templates → Viterbi; downbeat from changes)
@@ -79,10 +85,13 @@ Sources/BassCore/        Pure logic. Foundation, Accelerate, AVFoundation, CoreM
 Sources/BassVisualiser/  SwiftUI app shell
   AppModel.swift         @Observable @MainActor central state (file, analysis, heatmap, grid, notes, zoom)
   AppModel+Editing.swift note edits (snapshot undo via UndoManager), autosave, copy-as-text, PDF export
+  AppModel+Download.swift download preferences (UserDefaults), tool status, URL download → open(url:), yt-dlp install/update
   Playback/              AVAudioEngine: player → time-pitch (speed) → low-pass EQ (bass solo) → mixer
   Views/Timeline/        ruler + chord lane + heatmap (Spectrum / Notes / Chroma) + tab as tiles in one ScrollView
   Rendering/             Theme (colours, heatmap colour scale), heatmap CGImage builder
   Views/NoteInspector    selected-note bar (pitch, string/fret choices, lock, audition, delete)
+  Views/URLImportSheet   "Open YouTube URL…" sheet (⇧⌘O, toolbar link button, empty state, sidebar, dropped web links)
+  Views/SettingsView     Settings scene (⌘,): download folder, yt-dlp location/version/install/update, ffmpeg & deno status
   Support/               DebugSnapshot (dev flags), HeadlessCLI (--analyze)
 Tests/BassCoreTests/     Swift Testing suites using synthetic signals (incl. end-to-end transcription accuracy)
 Tests/BassVisualiserTests/ AppModel editing/undo/autosave tests (@testable import of the executable target)
@@ -99,6 +108,7 @@ packaging/               Info.plist, entitlements, AppIcon.icns
 - New DSP or transcription code gets a Swift Testing test driven by a synthetic signal with a known answer (sine, harmonic tone, click track, plucked line).
 - Note edits go through `AppModel.editNotes(_:_:)`, or `beginInteractiveEdit` / `updateNote` / `endInteractiveEdit` for drags. That makes each user action exactly one undo step and re-fingers the unlocked notes. Never mutate `notes` directly from views.
 - **Pipeline order:**
+  0. `MediaDownloader` (only for web links: yt-dlp → audio file in the download folder, then opened like any file)
   1. `AudioLoader`
   2. `SeparationService` (when the model is installed and `separateBass` is on), giving the bass, drums and without-bass stems
   3. `BassPreprocessor` (8th-order Butterworth low-pass at the cutoff, decimate to about 2.76 kHz)
@@ -131,6 +141,19 @@ packaging/               Info.plist, entitlements, AppIcon.icns
   - The HTDemucs Core ML model (MIT, about 287 MB zip, pinned Hugging Face revision) is downloaded on first use into `~/Library/Application Support/Bass visualiser/Models`.
   - Stems are cached per file in `…/Stems/<key>/` (about 125 MB per song; File › Clear Cached Stems).
   - Tests never need the real model, because `StemModel` is a protocol and `RealWorldTests` uses a pass-through stub.
+- **Web downloads (yt-dlp):**
+  - The app isn't sandboxed, so it runs yt-dlp with `Process`. A Finder-launched app's PATH is only `/usr/bin:/bin:…`, so `ToolLocator` searches
+    `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `~/.local/bin`, `~/bin` and PATH, then the managed copy in
+    `~/Library/Application Support/Bass visualiser/Tools/`. A custom path from Settings is exclusive (invalid = not found). Child processes get a
+    PATH that covers all of these, because yt-dlp needs **deno** (YouTube JS challenges) and **ffmpeg** (conversion to M4A).
+  - Our arguments make yt-dlp print `bv-title <id> <title>`, `bv-progress <done> <total> <estimate>` and `bv-file <path>` on stdout (also for an
+    already-downloaded file); `ERROR:` lines arrive on stderr. Always `--no-playlist`; format `bestaudio[ext=m4a]`, converted to M4A when ffmpeg exists.
+  - "Download yt-dlp" installs the latest `yt-dlp_macos` release from GitHub, verified against that release's `SHA2-256SUMS` (deliberately not
+    pinned: YouTube breaks old versions within weeks). The managed copy self-updates with `yt-dlp -U`; Homebrew installs are left to brew.
+  - Preferences live in UserDefaults (`downloadFolderPath`, default `~/Music/Bass visualiser`; `ytDlpPath`). `AppModel` takes injected
+    `UserDefaults` and a `ToolLocator` so tests never touch the real ones.
+  - Tests never use the network or the real yt-dlp: they write a fake `yt-dlp` shell script that prints the `bv-…` lines (see `MediaDownloadTests`).
 - `PlaybackController` must tolerate no audio output device (CI), so check `hasOutputDevice` before touching the engine graph.
 - Third-party dependencies need explicit approval. The app currently has no package dependencies. The HTDemucs model is a downloaded data file (MIT), not code.
+  yt-dlp (and optionally ffmpeg/deno) is an external tool the user installs, or that the app downloads on request (approved); it's never bundled.
 - Commit only when asked. Release by pushing a tag `vX.Y.Z`. The workflow builds, tests, packages and publishes the DMG.

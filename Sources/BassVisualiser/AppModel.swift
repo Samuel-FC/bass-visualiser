@@ -77,6 +77,31 @@ final class AppModel {
     @ObservationIgnored var isApplyingAnalysis = false
     var lastExportURL: URL?
 
+    // MARK: Web downloads (see AppModel+Download.swift)
+    @ObservationIgnored let defaults: UserDefaults
+    /// Search directories and managed tools dir; the user's yt-dlp override is applied on top.
+    @ObservationIgnored let baseToolLocator: ToolLocator
+    /// Where downloaded audio is saved (persisted).
+    var downloadFolder: URL {
+        didSet { DownloadPreferences.setFolder(downloadFolder, in: defaults) }
+    }
+    /// A user-chosen yt-dlp executable (persisted); nil = automatic detection.
+    var ytDlpOverride: URL? {
+        didSet {
+            DownloadPreferences.setYtDlpOverride(ytDlpOverride, in: defaults)
+            refreshTools(checkVersion: true)
+        }
+    }
+    var tools = ToolStatus()
+    var downloadState: DownloadState = .idle
+    @ObservationIgnored var downloadTask: Task<Void, Never>?
+    var ytDlpInstallProgress: Double?
+    var isUpdatingYtDlp = false
+    /// Result or error of the last yt-dlp install/update, shown in Settings and the URL sheet.
+    var toolMessage: String?
+    var showURLImport = false
+    var urlImportText = ""
+
     // MARK: View state
     /// Horizontal zoom of the timeline.
     var pixelsPerSecond: Double = 120
@@ -85,9 +110,18 @@ final class AppModel {
     var showGrid = true
     var followPlayhead = true
 
-    init(transcriptStore: TranscriptStore = TranscriptStore()) {
+    init(
+        transcriptStore: TranscriptStore = TranscriptStore(),
+        defaults: UserDefaults = .standard,
+        toolLocator: ToolLocator = ToolLocator()
+    ) {
         self.transcriptStore = transcriptStore
+        self.defaults = defaults
+        baseToolLocator = toolLocator
+        downloadFolder = DownloadPreferences.folder(in: defaults)
+        ytDlpOverride = DownloadPreferences.ytDlpOverride(in: defaults)
         separationModelInstalled = separation.isModelInstalled
+        refreshTools()
     }
 
     var title: String {
@@ -139,12 +173,20 @@ final class AppModel {
         analyze(restoringSavedEdits: true)
     }
 
-    /// Accepts drops from Finder; returns true if a supported file was opened.
+    /// Accepts drops from Finder (audio files) and browsers (web links, which are downloaded);
+    /// returns true if the drop was used.
     @discardableResult
     func handleDrop(_ urls: [URL]) -> Bool {
-        guard let url = urls.first(where: Self.isSupported) else { return false }
-        open(url: url)
-        return true
+        if let url = urls.first(where: { $0.isFileURL && Self.isSupported($0) }) {
+            open(url: url)
+            return true
+        }
+        if let link = urls.first(where: { MediaDownloader.isWebURL($0.absoluteString) }) {
+            presentURLImport(link.absoluteString)
+            downloadAndOpen(link.absoluteString)
+            return true
+        }
+        return false
     }
 
     static func isSupported(_ url: URL) -> Bool {

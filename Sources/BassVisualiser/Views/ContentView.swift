@@ -37,6 +37,10 @@ struct ContentView: View {
         .dropDestination(for: URL.self) { urls, _ in
             model.handleDrop(urls)
         } isTargeted: { isDropTargeted = $0 }
+        .sheet(isPresented: $model.showURLImport) {
+            URLImportSheet()
+                .environment(model)
+        }
 
         .alert(
             "Something went wrong",
@@ -61,6 +65,13 @@ struct ContentView: View {
                 Label("Open", systemImage: "folder")
             }
             .help("Open an audio file (⌘O)")
+
+            Button {
+                model.presentURLImport()
+            } label: {
+                Label("Open YouTube URL", systemImage: "link")
+            }
+            .help("Download and open the audio of a YouTube video (⇧⌘O)")
         }
         ToolbarItem(placement: .principal) {
             Picker("Tool", selection: Bindable(model).tool) {
@@ -126,11 +137,12 @@ private struct EmptyStateView: View {
         ContentUnavailableView {
             Label("No Audio Loaded", systemImage: "waveform")
         } description: {
-            Text("Drop an .mp3, .wav, .m4a or .flac file here, or open one to start extracting the bassline.")
+            Text("Drop an .mp3, .wav, .m4a or .flac file or a YouTube link here, or open one to start extracting the bassline.")
         } actions: {
             Button("Open Audio File…") { model.presentOpenPanel() }
                 .keyboardShortcut("o")
                 .buttonStyle(.borderedProminent)
+            Button("Open YouTube URL…") { model.presentURLImport() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

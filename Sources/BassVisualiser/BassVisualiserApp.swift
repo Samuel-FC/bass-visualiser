@@ -21,6 +21,11 @@ struct BassVisualiserApp: App {
         .commands {
             AppCommands(model: model)
         }
+
+        Settings {
+            SettingsView()
+                .environment(model)
+        }
     }
 }
 
@@ -60,6 +65,8 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open Audio File…") { model.presentOpenPanel() }
                 .keyboardShortcut("o")
+            Button("Open YouTube URL…") { model.presentURLImport() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
         }
         CommandGroup(after: .importExport) {
             Button("Export Tab PDF…") { model.exportTabPDF() }

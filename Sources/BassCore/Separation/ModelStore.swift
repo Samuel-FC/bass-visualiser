@@ -112,7 +112,7 @@ public struct ModelStore: Sendable {
     }
 }
 
-private final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+final class DownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     let expected: Int64
     let progress: @Sendable (Double) -> Void
 
