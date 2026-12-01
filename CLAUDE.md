@@ -171,6 +171,9 @@ packaging/               Info.plist, entitlements, AppIcon.icns
   - If the app can't replace itself (App Translocation, or its folder isn't writable) it opens the verified DMG in Finder instead.
   - Updates are only enabled when running from an `.app` bundle (`swift run` and tests have no version to compare).
 - `PlaybackController` must tolerate no audio output device (CI), so check `hasOutputDevice` before touching the engine graph.
+- The playback graph is built only by `PlaybackController.connectGraph`, with every link at the file's format. Never connect with `format: nil`:
+  the time-pitch unit then keeps a 44.1 kHz output without resampling, and 48 kHz files play ~8 % slow and ~1.5 semitones flat
+  (`PlaybackSpeedTests` renders the graph offline at 44.1/48/96 kHz).
 - Third-party dependencies need explicit approval. The app currently has no package dependencies. The HTDemucs model is a downloaded data file (MIT), not code.
   yt-dlp (and optionally ffmpeg/deno) is an external tool the user installs, or that the app downloads on request (approved); it's never bundled.
 - Commit only when asked. Release by pushing an **annotated** tag `vX.Y.Z` whose message body is the release notes (`git tag -a v0.3.0 -F notes.txt`,

@@ -62,12 +62,7 @@ final class PlaybackController {
         // Connecting to the output with no device raises an Objective-C exception, so check first.
         hasOutputDevice = engine.outputNode.outputFormat(forBus: 0).channelCount > 0
         if hasOutputDevice {
-            engine.disconnectNodeOutput(player)
-            engine.disconnectNodeOutput(timePitch)
-            engine.disconnectNodeOutput(eq)
-            engine.connect(player, to: timePitch, format: file.processingFormat)
-            engine.connect(timePitch, to: eq, format: nil)
-            engine.connect(eq, to: engine.mainMixerNode, format: nil)
+            Self.connectGraph(engine: engine, player: player, timePitch: timePitch, eq: eq, format: file.processingFormat)
             engine.prepare()
         }
 
@@ -169,6 +164,27 @@ final class PlaybackController {
         else { return currentTime }
         let frame = segmentStartFrame + playerTime.sampleTime
         return min(max(Double(frame) / sampleRate, 0), duration)
+    }
+
+    /// Wires player → time-pitch → EQ → main mixer with every link at the file's own format; only the
+    /// main mixer converts to the output device's rate.
+    ///
+    /// Don't pass `format: nil` for the time-pitch output: the unit then keeps its default 44.1 kHz
+    /// output while reading the file's rate, and it doesn't resample. A 48 kHz file played ~8 % slow
+    /// and ~1.5 semitones flat (44.1 / 48), with the playhead slowed down to match.
+    nonisolated static func connectGraph(
+        engine: AVAudioEngine,
+        player: AVAudioPlayerNode,
+        timePitch: AVAudioUnitTimePitch,
+        eq: AVAudioUnitEQ,
+        format: AVAudioFormat
+    ) {
+        engine.disconnectNodeOutput(player)
+        engine.disconnectNodeOutput(timePitch)
+        engine.disconnectNodeOutput(eq)
+        engine.connect(player, to: timePitch, format: format)
+        engine.connect(timePitch, to: eq, format: format)
+        engine.connect(eq, to: engine.mainMixerNode, format: format)
     }
 
     // MARK: - Private
